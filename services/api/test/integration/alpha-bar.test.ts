@@ -95,7 +95,10 @@ describe.skipIf(!databaseUrl)("alpha bar (ROADMAP Horizon 2 metrics)", () => {
 
     // Alice, inside the window, through the API:
     //  1. real project + intent that creates a Tier-0 task (auto action);
-    await capture(alice, { project: projectId, intent: "remind me to follow up on the pricing page" });
+    const intentMoment = await capture(alice, {
+      project: projectId,
+      intent: "remind me to follow up on the pricing page",
+    });
     //  2. Inbox, no intent → linked only "incl. inbox";
     await capture(alice, { project: inboxId });
     //  3. no project, no intent → later gets a Tier-1 action confirmed 12s after capture.
@@ -122,12 +125,23 @@ describe.skipIf(!databaseUrl)("alpha bar (ROADMAP Horizon 2 metrics)", () => {
     );
     // Outside a 14-day window.
     await seedMoment(alice.userId, 20);
+    // Retrievals (migration 0020): the intent capture was a first hit; the
+    // Tier-1 one only ever showed up at rank 25, past the top-k.
+    await db.query(
+      `INSERT INTO moment_retrievals (moment_id, user_id, best_rank)
+       VALUES ($1, $3, 1), ($2, $3, 25)`,
+      [intentMoment, tier1Moment, alice.userId],
+    );
 
     // Bob signed up 30 days ago and captured on day 24 (inside week 4, and
     // inside the window). Carol signed up 40 days ago and only captured on
     // day 5 → eligible for week-4 retention, not retained.
     bobId = await seedUser(`alpha-bar-bob-${stamp}@example.test`, 30);
-    await seedMoment(bobId, 6);
+    const bobMoment = await seedMoment(bobId, 6);
+    await db.query(
+      `INSERT INTO moment_retrievals (moment_id, user_id, best_rank) VALUES ($1, $2, 3)`,
+      [bobMoment, bobId],
+    );
     carolId = await seedUser(`alpha-bar-carol-${stamp}@example.test`, 40);
     await seedMoment(carolId, 35);
 
@@ -165,6 +179,15 @@ describe.skipIf(!databaseUrl)("alpha bar (ROADMAP Horizon 2 metrics)", () => {
     expect(inputs.captures_with_intent_actioned).toBe(1); // Tier-0 task, status done
     expect(inputs.captures_without_intent).toBe(4);
     expect(inputs.captures_without_intent_actioned).toBe(1); // Tier-1 done; rejected ignored
+  });
+
+  it("splits linking and top-k retrieval by intent utterance", async () => {
+    const inputs = await collectAlphaBarInputs(db, { days: 14, userIds: scope() });
+    expect(inputs.captures_with_intent_linked).toBe(1); // the real project
+    expect(inputs.captures_without_intent_linked).toBe(0); // Inbox does not count
+    expect(inputs.captures_with_intent_retrieved).toBe(1); // rank 1
+    // Bob's rank-3 hit counts; Alice's rank-25 one is past RETRIEVAL_TOP_K.
+    expect(inputs.captures_without_intent_retrieved).toBe(1);
   });
 
   it("measures capture-to-action from the moment row to confirmation", async () => {
@@ -217,7 +240,9 @@ describe.skipIf(!databaseUrl)("alpha bar (ROADMAP Horizon 2 metrics)", () => {
     // 1 of 5 window captures is in a real project: 0.2 is not > 0.4.
     expect(bar.metrics.linked_share).toMatchObject({ value: 0.2, status: "fail", sample: 5 });
     expect(bar.metrics.capture_to_action_p75_seconds.status).toBe("insufficient_data");
-    expect(bar.intent_split.retrieval).toBe("not_instrumented");
+    expect(bar.intent_split.retrieval).toEqual({ source: "text_search", top_k: 10 });
+    expect(bar.intent_split.with_intent.retrieval_rate).toBe(1);
+    expect(bar.intent_split.without_intent.retrieval_rate).toBe(0.25);
     const text = JSON.stringify(bar);
     expect(text).not.toContain(SECRET_TEXT);
     expect(text).not.toContain("pricing page");

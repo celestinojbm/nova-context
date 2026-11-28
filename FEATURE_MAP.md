@@ -167,9 +167,9 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
   5 de muestra): usuarios activos (≥25), capturas/usuario/semana (>3), capturas vinculadas a un
   proyecto **distinto del Inbox** (>40 %), p75 captura→acción confirmada (<30 s, medido en servidor:
   no incluye el tiempo del cliente antes de llegar a la API) y retención en semana 4 (>50 %).
-  Añade la prueba de falsación de la teoría: tasa de acción de capturas con y sin intención
-  hablada; la tasa de recuperación sale `null` (`not_instrumented`) porque la búsqueda aún no
-  registra qué capturas devuelve. Excluye cuentas sintéticas (`*@alpha.local`, `*@nova-validate.invalid`, `dev@nova.local`)
+  Añade la prueba de falsación de la teoría (`intent_split`): para capturas con y sin intención
+  hablada, tasa de acción, de vínculo (sin Inbox) y de recuperación (alguna búsqueda con texto la
+  devolvió en el top 10, `RETRIEVAL_TOP_K`; ver `moment_retrievals` arriba). Excluye cuentas sintéticas (`*@alpha.local`, `*@nova-validate.invalid`, `dev@nova.local`)
   salvo `--include-synthetic`. Solo cuentas y ratios, sin contenido. Código:
   `services/api/src/ops/alpha-bar.ts`. Tests: `services/api/src/ops/alpha-bar.test.ts`,
   `services/api/test/integration/alpha-bar.test.ts`.

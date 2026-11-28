@@ -15,8 +15,12 @@ const passing: AlphaBarInputs = {
   week4_retained_users: 6,
   captures_with_intent: 120,
   captures_with_intent_actioned: 60,
+  captures_with_intent_linked: 72,
+  captures_with_intent_retrieved: 30,
   captures_without_intent: 80,
   captures_without_intent_actioned: 8,
+  captures_without_intent_linked: 28,
+  captures_without_intent_retrieved: 4,
 };
 
 describe("evaluateAlphaBar", () => {
@@ -75,8 +79,12 @@ describe("evaluateAlphaBar", () => {
       week4_retained_users: 0,
       captures_with_intent: 0,
       captures_with_intent_actioned: 0,
+      captures_with_intent_linked: 0,
+      captures_with_intent_retrieved: 0,
       captures_without_intent: 0,
       captures_without_intent_actioned: 0,
+      captures_without_intent_linked: 0,
+      captures_without_intent_retrieved: 0,
     });
     expect(bar.metrics.active_users).toMatchObject({ value: 0, status: "fail" });
     for (const key of [
@@ -89,21 +97,25 @@ describe("evaluateAlphaBar", () => {
     }
     expect(bar.verdict).toBe("not_met");
     expect(bar.intent_split.with_intent.action_rate).toBeNull();
+    expect(bar.intent_split.with_intent.retrieval_rate).toBeNull();
+    expect(bar.intent_split.without_intent.linked_rate).toBeNull();
   });
 
-  it("splits action rate by intent utterance and never invents retrieval", () => {
+  it("splits action, linking and retrieval rates by intent utterance (THEORY §6)", () => {
     const bar = evaluateAlphaBar(passing);
     expect(bar.intent_split.with_intent).toEqual({
       captures: 120,
       action_rate: 0.5,
-      retrieval_rate: null,
+      linked_rate: 0.6,
+      retrieval_rate: 0.25,
     });
     expect(bar.intent_split.without_intent).toEqual({
       captures: 80,
       action_rate: 0.1,
-      retrieval_rate: null,
+      linked_rate: 0.35,
+      retrieval_rate: 0.05,
     });
-    expect(bar.intent_split.retrieval).toBe("not_instrumented");
+    expect(bar.intent_split.retrieval).toEqual({ source: "text_search", top_k: 10 });
   });
 
   it("normalizes captures/user/week by the window length", () => {
