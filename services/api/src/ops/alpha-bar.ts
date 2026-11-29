@@ -13,8 +13,10 @@ import type pg from "pg";
  *
  * Definitions (stated here because each one is a judgment call):
  *   - Population: non-deleted users, excluding synthetic accounts
- *     (`*@alpha.local` from ops:smoke and the `dev@nova.local` seed) unless
- *     `includeSynthetic` is set.
+ *     (`*@alpha.local` from ops:smoke, `*@nova-validate.invalid` from the
+ *     post-deploy validation gate — normally deleted by its cleanup, but an
+ *     orphan would sit in the week-4 denominator — and the `dev@nova.local`
+ *     seed) unless `includeSynthetic` is set.
  *   - Window: captures (context_moments) created in the last `days` days.
  *   - Active user: ≥1 capture in the window.
  *   - Captures/user/week: window captures ÷ active users ÷ (days / 7).
@@ -32,10 +34,12 @@ import type pg from "pg";
  *   - Week-4 retention: users who signed up ≥28 days before `now`, retained
  *     if they captured in days [21, 28) after signup. Independent of `days`.
  *   - Intent split (theory falsification test, THEORY §6): window captures
- *     with vs. without an intent utterance, and the share of each that led
- *     to a confirmed action. Retrieval is NOT instrumented yet (search does
- *     not record which moments it returned/opened), so it is reported as
- *     null rather than guessed.
+ *     with vs. without an intent utterance, and for each arm the share that
+ *     was project-linked (Inbox excluded, as above), led to a confirmed
+ *     action, and was retrieved. Retrieved = a text-query search returned it
+ *     in the top RETRIEVAL_TOP_K (moment_retrievals, migration 0020), at any
+ *     time up to now. "Returned" is not "opened": the web has no open-a-
+ *     moment view yet, and searches before 0020 was deployed are not there.
  */
 
 export const ALPHA_BAR_TARGETS = {
@@ -51,6 +55,9 @@ export const ALPHA_BAR_MIN_SAMPLE = 5;
 
 export const INBOX_PROJECT_NAME = "Inbox";
 
+/** A retrieval counts only if the moment reached this rank (a first page). */
+export const RETRIEVAL_TOP_K = 10;
+
 export interface AlphaBarInputs {
   window_days: number;
   active_users: number;
@@ -64,8 +71,12 @@ export interface AlphaBarInputs {
   week4_retained_users: number;
   captures_with_intent: number;
   captures_with_intent_actioned: number;
+  captures_with_intent_linked: number;
+  captures_with_intent_retrieved: number;
   captures_without_intent: number;
   captures_without_intent_actioned: number;
+  captures_without_intent_linked: number;
+  captures_without_intent_retrieved: number;
 }
 
 export type AlphaBarStatus = "pass" | "fail" | "insufficient_data";
@@ -80,7 +91,8 @@ export interface AlphaBarMetric {
 export interface IntentSplitArm {
   captures: number;
   action_rate: number | null;
-  retrieval_rate: null;
+  linked_rate: number | null;
+  retrieval_rate: number | null;
 }
 
 export interface AlphaBar {
@@ -103,7 +115,8 @@ export interface AlphaBar {
   intent_split: {
     with_intent: IntentSplitArm;
     without_intent: IntentSplitArm;
-    retrieval: "not_instrumented";
+    /** How `retrieval_rate` is defined; see the header comment. */
+    retrieval: { source: "text_search"; top_k: number };
   };
 }
 
@@ -207,7 +220,8 @@ export function evaluateAlphaBar(inputs: AlphaBarInputs): AlphaBar {
       with_intent: {
         captures: inputs.captures_with_intent,
         action_rate: ratio(inputs.captures_with_intent_actioned, inputs.captures_with_intent),
-        retrieval_rate: null,
+        linked_rate: ratio(inputs.captures_with_intent_linked, inputs.captures_with_intent),
+        retrieval_rate: ratio(inputs.captures_with_intent_retrieved, inputs.captures_with_intent),
       },
       without_intent: {
         captures: inputs.captures_without_intent,
@@ -215,9 +229,13 @@ export function evaluateAlphaBar(inputs: AlphaBarInputs): AlphaBar {
           inputs.captures_without_intent_actioned,
           inputs.captures_without_intent,
         ),
-        retrieval_rate: null,
+        linked_rate: ratio(inputs.captures_without_intent_linked, inputs.captures_without_intent),
+        retrieval_rate: ratio(
+          inputs.captures_without_intent_retrieved,
+          inputs.captures_without_intent,
+        ),
       },
-      retrieval: "not_instrumented",
+      retrieval: { source: "text_search", top_k: RETRIEVAL_TOP_K },
     },
   };
 }
@@ -261,7 +279,9 @@ export async function collectAlphaBarInputs(
       SELECT u.id, u.created_at FROM users u
       WHERE u.deleted_at IS NULL
         AND ($4::uuid[] IS NULL OR u.id = ANY($4::uuid[]))
-        AND ($3::boolean OR (u.email NOT LIKE '%@alpha.local' AND u.email <> 'dev@nova.local'))
+        AND ($3::boolean OR (u.email NOT LIKE '%@alpha.local'
+                             AND u.email NOT LIKE '%@nova-validate.invalid'
+                             AND u.email <> 'dev@nova.local'))
     ),
     win AS (
       SELECT m.id, m.user_id, m.project_id, m.intent_text, m.created_at
@@ -277,8 +297,12 @@ export async function collectAlphaBarInputs(
     linked_incl_inbox: string;
     with_intent: string;
     with_intent_actioned: string;
+    with_intent_linked: string;
+    with_intent_retrieved: string;
     without_intent: string;
     without_intent_actioned: string;
+    without_intent_linked: string;
+    without_intent_retrieved: string;
   }>(
     `${base},
     flagged AS (
@@ -286,20 +310,27 @@ export async function collectAlphaBarInputs(
         (coalesce(btrim(win.intent_text), '') <> '') AS has_intent,
         EXISTS (SELECT 1 FROM actions a WHERE a.moment_id = win.id
                 AND ${CONFIRMED}) AS actioned,
+        EXISTS (SELECT 1 FROM moment_retrievals r WHERE r.moment_id = win.id
+                AND r.best_rank <= $6) AS retrieved,
+        (win.project_id IS NOT NULL AND p.name IS DISTINCT FROM $5) AS is_linked,
         p.name AS project_name
       FROM win LEFT JOIN projects p ON p.id = win.project_id
     )
     SELECT
       count(DISTINCT user_id) AS active_users,
       count(*) AS window_captures,
-      count(*) FILTER (WHERE project_id IS NOT NULL AND project_name IS DISTINCT FROM $5) AS linked,
+      count(*) FILTER (WHERE is_linked) AS linked,
       count(*) FILTER (WHERE project_id IS NOT NULL) AS linked_incl_inbox,
       count(*) FILTER (WHERE has_intent) AS with_intent,
       count(*) FILTER (WHERE has_intent AND actioned) AS with_intent_actioned,
+      count(*) FILTER (WHERE has_intent AND is_linked) AS with_intent_linked,
+      count(*) FILTER (WHERE has_intent AND retrieved) AS with_intent_retrieved,
       count(*) FILTER (WHERE NOT has_intent) AS without_intent,
-      count(*) FILTER (WHERE NOT has_intent AND actioned) AS without_intent_actioned
+      count(*) FILTER (WHERE NOT has_intent AND actioned) AS without_intent_actioned,
+      count(*) FILTER (WHERE NOT has_intent AND is_linked) AS without_intent_linked,
+      count(*) FILTER (WHERE NOT has_intent AND retrieved) AS without_intent_retrieved
     FROM flagged`,
-    params,
+    [...params, RETRIEVAL_TOP_K],
   );
 
   // Actions confirmed within the window, whatever their moment's age.
@@ -355,8 +386,12 @@ export async function collectAlphaBarInputs(
     week4_retained_users: Number(r.retained),
     captures_with_intent: Number(c.with_intent),
     captures_with_intent_actioned: Number(c.with_intent_actioned),
+    captures_with_intent_linked: Number(c.with_intent_linked),
+    captures_with_intent_retrieved: Number(c.with_intent_retrieved),
     captures_without_intent: Number(c.without_intent),
     captures_without_intent_actioned: Number(c.without_intent_actioned),
+    captures_without_intent_linked: Number(c.without_intent_linked),
+    captures_without_intent_retrieved: Number(c.without_intent_retrieved),
   };
 }
 
