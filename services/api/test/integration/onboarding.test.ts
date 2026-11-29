@@ -22,6 +22,8 @@ describe.skipIf(!databaseUrl)("onboarding: time to first capture (ROADMAP Horizo
   let db: pg.Pool;
   let apiUser: TestUser;
   const seeded: Record<string, string> = {};
+  /** API-created users outside the counted scope; cleaned up too. */
+  const extraUsers: string[] = [];
   const stamp = Date.now();
   const SECRET_TEXT = `onboarding secret page text ${stamp}`;
 
@@ -104,7 +106,7 @@ describe.skipIf(!databaseUrl)("onboarding: time to first capture (ROADMAP Horizo
 
   afterAll(async () => {
     await db?.query(`DELETE FROM users WHERE id = ANY($1::uuid[])`, [
-      [...Object.values(seeded), apiUser?.userId].filter(Boolean),
+      [...Object.values(seeded), ...extraUsers, apiUser?.userId].filter(Boolean),
     ]);
     await db?.end();
     await app?.close();
@@ -217,6 +219,61 @@ describe.skipIf(!databaseUrl)("onboarding: time to first capture (ROADMAP Horizo
     });
     expect(lateInputs).toMatchObject({ eligible_signups: 1, captured_users: 0 });
     expect(lateInputs.first_capture_p75_seconds).toBe(Number.POSITIVE_INFINITY);
+  });
+
+  it("keeps the first capture's time after the user deletes that moment", async () => {
+    // Real write and delete paths: two captures through the API, the first
+    // one deleted through the API. Moments are hard-deleted, so measuring
+    // only context_moments would move this user's first capture to the
+    // second one (900 s → fail) or to "never captured" if both went.
+    const deleter = await createUser(app, `onboarding-deleter-${stamp}@example.test`);
+    extraUsers.push(deleter.userId);
+    const capture = async (): Promise<string> => {
+      const res = await deleter.inject({
+        method: "POST",
+        url: "/v1/context/moments",
+        payload: {
+          source_mode: "instant_capture",
+          source_meta: { url: "https://example.com/deleter", title: "Deleter" },
+          extracted_text: SECRET_TEXT,
+        },
+      });
+      expect(res.statusCode).toBe(201);
+      return (res.json() as { id: string }).id;
+    };
+    const first = await capture();
+    const second = await capture();
+
+    // Backdate: signup two days ago, first capture 60 s later, second 900 s.
+    await db.query(
+      `UPDATE users SET created_at = now() - make_interval(secs => $2) WHERE id = $1`,
+      [deleter.userId, TWO_DAYS],
+    );
+    for (const [momentId, after] of [[first, 60], [second, 900]] as const) {
+      await db.query(
+        `UPDATE context_moments m SET created_at = u.created_at + make_interval(secs => $3)
+         FROM users u WHERE u.id = $1 AND m.id = $2`,
+        [deleter.userId, momentId, after],
+      );
+      await db.query(
+        `UPDATE audit_log a SET created_at = u.created_at + make_interval(secs => $3)
+         FROM users u WHERE u.id = $1 AND a.user_id = u.id
+           AND a.event_type = 'capture' AND a.subject_id = $2`,
+        [deleter.userId, momentId, after],
+      );
+    }
+
+    const del = await deleter.inject({ method: "DELETE", url: `/v1/context/moments/${first}` });
+    expect(del.statusCode).toBeLessThan(300);
+
+    const inputs = await collectOnboardingInputs(db, { days: 14, userIds: [deleter.userId] });
+    expect(inputs).toMatchObject({ eligible_signups: 1, captured_users: 1, captured_within_target: 1 });
+    expect(inputs.first_capture_p75_seconds).toBeCloseTo(60, 0);
+
+    // Deleting every capture still leaves the user as "captured".
+    await deleter.inject({ method: "DELETE", url: `/v1/context/moments/${second}` });
+    const all = await collectOnboardingInputs(db, { days: 14, userIds: [deleter.userId] });
+    expect(all).toMatchObject({ captured_users: 1, captured_within_target: 1 });
   });
 
   it("is part of the ops:report output, apart from the alpha bar", async () => {

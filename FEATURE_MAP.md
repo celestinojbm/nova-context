@@ -169,7 +169,9 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
 - **Onboarding (ROADMAP Horizonte 2, "primera captura en menos de 5 minutos"):** `ops:report`
   incluye `onboarding`, aparte del `alpha_bar` (es un entregable, no una métrica del alpha bar,
   y no cambia su veredicto). Mide en servidor los segundos de `users.created_at` a la primera
-  captura (incluye instalar la extensión, emparejar y dar consentimiento). Cohorte: altas de la
+  captura (incluye instalar la extensión, emparejar y dar consentimiento); la primera captura sale
+  de `context_moments` o del `audit_log` `capture` del servidor, así que borrar ese momento después
+  no la reescribe. Cohorte: altas de la
   ventana con al menos 300 s de antigüedad; quien no ha capturado cuenta como "más lento que
   todos", así que el p75 sale `null` y falla si cae en alguien que nunca capturó. Objetivo: p75
   < 300 s; `insufficient_data` con menos de 5 altas. Detalle: capturaron, nunca capturaron,

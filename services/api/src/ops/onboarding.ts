@@ -21,7 +21,9 @@ import { ALPHA_BAR_MIN_SAMPLE, type AlphaBarMetric, type AlphaBarStatus } from "
  *     signups have not had the full five minutes yet, so they are neither a
  *     hit nor a miss.
  *   - Time to first capture: server-side seconds from users.created_at to
- *     the user's first context_moments.created_at (any source mode). It
+ *     the user's first capture (any source mode): the earliest of
+ *     context_moments.created_at and the server's audit_log 'capture' row,
+ *     so deleting that first moment later does not rewrite history. It
  *     starts at account creation, so it includes installing the extension,
  *     pairing and consent; it excludes anything before signup.
  *   - A user with no capture (or whose first capture came after `now`)
@@ -142,10 +144,20 @@ export async function collectOnboardingInputs(
         AND u.created_at >  ref.now - make_interval(days => $2::int)
         AND u.created_at <= ref.now - make_interval(secs => $5::int)
     ),
+    -- Moments are hard-deleted, so context_moments alone would forget a
+    -- first capture the user later deleted (or that went with a project).
+    -- The server writes an audit_log 'capture' row for every moment (never
+    -- pruned, not writable by clients); least() skips NULLs, so either
+    -- source alone is enough.
     firsts AS (
       SELECT cohort.created_at AS signup_at,
-        (SELECT min(m.created_at) FROM context_moments m
-         WHERE m.user_id = cohort.id AND m.created_at <= ref.now) AS first_at
+        least(
+          (SELECT min(m.created_at) FROM context_moments m
+           WHERE m.user_id = cohort.id AND m.created_at <= ref.now),
+          (SELECT min(a.created_at) FROM audit_log a
+           WHERE a.user_id = cohort.id AND a.event_type = 'capture'
+             AND a.created_at <= ref.now)
+        ) AS first_at
       FROM cohort, ref
     ),
     -- NOT greatest(0, …) alone: Postgres' greatest() skips NULLs, so a
