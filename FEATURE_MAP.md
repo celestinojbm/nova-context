@@ -166,6 +166,16 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
   salvo `--include-synthetic`. Solo cuentas y ratios, sin contenido. Código:
   `services/api/src/ops/alpha-bar.ts`. Tests: `services/api/src/ops/alpha-bar.test.ts`,
   `services/api/test/integration/alpha-bar.test.ts`.
+- **Onboarding (ROADMAP Horizonte 2, "primera captura en menos de 5 minutos"):** `ops:report`
+  incluye `onboarding`, aparte del `alpha_bar` (es un entregable, no una métrica del alpha bar,
+  y no cambia su veredicto). Mide en servidor los segundos de `users.created_at` a la primera
+  captura (incluye instalar la extensión, emparejar y dar consentimiento). Cohorte: altas de la
+  ventana con al menos 300 s de antigüedad; quien no ha capturado cuenta como "más lento que
+  todos", así que el p75 sale `null` y falla si cae en alguien que nunca capturó. Objetivo: p75
+  < 300 s; `insufficient_data` con menos de 5 altas. Detalle: capturaron, nunca capturaron,
+  dentro del objetivo y p50. Mismas exclusiones sintéticas que el alpha bar. Código:
+  `services/api/src/ops/onboarding.ts`. Tests: `services/api/src/ops/onboarding.test.ts`,
+  `services/api/test/integration/onboarding.test.ts`.
 
 ### 14. Operación: health, readiness, estado, preflight, smoke, mantenimiento, heartbeat
 - **Archivos:** `services/api/src/app.ts` (`/healthz`, `/readyz`), `routes-ops.ts` (`/v1/ops/status`),
