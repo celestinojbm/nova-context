@@ -21,6 +21,8 @@ const passing: AlphaBarInputs = {
   captures_without_intent_actioned: 8,
   captures_without_intent_linked: 28,
   captures_without_intent_retrieved: 4,
+  complaining_users: 6,
+  complaining_users_active: 5,
 };
 
 describe("evaluateAlphaBar", () => {
@@ -32,7 +34,14 @@ describe("evaluateAlphaBar", () => {
     expect(bar.metrics.linked_share).toMatchObject({ value: 0.5, status: "pass" });
     expect(bar.metrics.capture_to_action_p75_seconds).toMatchObject({ value: 21.3, status: "pass" });
     expect(bar.metrics.week4_retention).toMatchObject({ value: 0.6, status: "pass" });
+    expect(bar.metrics.complaining_users).toEqual({
+      value: 6,
+      target: ">= 5",
+      status: "pass",
+      sample: 6,
+    });
     expect(bar.detail.linked_share_incl_inbox).toBe(0.75);
+    expect(bar.detail.complaining_users_active).toBe(5);
   });
 
   it("uses the roadmap's strict inequalities at the exact thresholds", () => {
@@ -42,13 +51,15 @@ describe("evaluateAlphaBar", () => {
       linked_captures: 60, // exactly 0.4 → not "> 40%"
       capture_to_action_p75_seconds: 30, // not "< 30s"
       week4_retained_users: 5, // exactly 0.5 → not "> 50%"
+      complaining_users: 5, // ">= 5": inclusive, like active users
     });
     expect(bar.metrics.captures_per_user_per_week.status).toBe("fail");
     expect(bar.metrics.linked_share.status).toBe("fail");
     expect(bar.metrics.capture_to_action_p75_seconds.status).toBe("fail");
     expect(bar.metrics.week4_retention.status).toBe("fail");
-    // 25 active users is ">= 25": the one inclusive target.
+    // The two head counts are inclusive: 25 active users, 5 complainers.
     expect(bar.metrics.active_users.status).toBe("pass");
+    expect(bar.metrics.complaining_users.status).toBe("pass");
     expect(bar.verdict).toBe("not_met");
   });
 
@@ -85,8 +96,12 @@ describe("evaluateAlphaBar", () => {
       captures_without_intent_actioned: 0,
       captures_without_intent_linked: 0,
       captures_without_intent_retrieved: 0,
+      complaining_users: 0,
+      complaining_users_active: 0,
     });
     expect(bar.metrics.active_users).toMatchObject({ value: 0, status: "fail" });
+    // Nobody complaining is an answer too, not missing data.
+    expect(bar.metrics.complaining_users).toMatchObject({ value: 0, status: "fail" });
     for (const key of [
       "captures_per_user_per_week",
       "linked_share",
@@ -116,6 +131,21 @@ describe("evaluateAlphaBar", () => {
       retrieval_rate: 0.05,
     });
     expect(bar.intent_split.retrieval).toEqual({ source: "text_search", top_k: 10 });
+  });
+
+  it("fails the whole bar on too few complainers, even if usage clears every other bar", () => {
+    const bar = evaluateAlphaBar({ ...passing, complaining_users: 4, complaining_users_active: 4 });
+    expect(bar.metrics.complaining_users).toMatchObject({ value: 4, status: "fail", sample: 4 });
+    for (const key of [
+      "active_users",
+      "captures_per_user_per_week",
+      "linked_share",
+      "capture_to_action_p75_seconds",
+      "week4_retention",
+    ] as const) {
+      expect(bar.metrics[key].status).toBe("pass");
+    }
+    expect(bar.verdict).toBe("not_met");
   });
 
   it("normalizes captures/user/week by the window length", () => {

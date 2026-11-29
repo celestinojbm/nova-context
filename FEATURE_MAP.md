@@ -162,11 +162,16 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
   `services/api/src/analytics.ts`, `packages/schema/src/feedback.ts`, web `apps/web/app/audit/`.
 - **Tests:** `services/api/test/integration/{alpha-feedback,alpha-ops,alpha-blockers,m4}.test.ts`.
 - **Verificar:** `pnpm test:integration` (suites `alpha-*`).
-- **Alpha bar (ROADMAP Horizonte 2):** `ops:report` incluye `alpha_bar` con las cinco métricas
-  numéricas del roadmap y su estado (`pass` / `fail` / `insufficient_data`, este último con menos de
+- **Alpha bar (ROADMAP Horizonte 2):** `ops:report` incluye `alpha_bar` con las seis métricas
+  del roadmap y su estado (`pass` / `fail` / `insufficient_data`, este último con menos de
   5 de muestra): usuarios activos (≥25), capturas/usuario/semana (>3), capturas vinculadas a un
   proyecto **distinto del Inbox** (>40 %), p75 captura→acción confirmada (<30 s, medido en servidor:
-  no incluye el tiempo del cliente antes de llegar a la API) y retención en semana 4 (>50 %).
+  no incluye el tiempo del cliente antes de llegar a la API), retención en semana 4 (>50 %) y
+  usuarios que se quejan cuando se rompe (≥5, `complaining_users`): usuarios distintos que enviaron
+  feedback de rotura (`BREAKAGE_FEEDBACK_CATEGORIES`: `bug`, `capture_failure`, `search_failure`,
+  `live_failure`, `notion_failure`; no `feature`, `ux` ni `privacy`) en la ventana. Es un proxy:
+  sube con el compromiso y también con los bugs. El detalle `complaining_users_active` dice cuántos
+  de ellos capturaron en la ventana (queja sin uso = abandono, no apego).
   Añade la prueba de falsación de la teoría (`intent_split`): para capturas con y sin intención
   hablada, tasa de acción, de vínculo (sin Inbox) y de recuperación (alguna búsqueda con texto la
   devolvió en el top 10, `RETRIEVAL_TOP_K`; ver `moment_retrievals` arriba). Excluye cuentas sintéticas (`*@alpha.local`, `*@nova-validate.invalid`, `dev@nova.local`)
