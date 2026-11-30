@@ -53,7 +53,8 @@ export const productEventRequestSchema = z
 export class Analytics {
   constructor(
     private readonly db: pg.Pool,
-    private readonly enabled: boolean,
+    /** `NOVA_ANALYTICS=local`. Off también apaga `moment_retrievals`. */
+    readonly enabled: boolean,
   ) {}
 
   /** Fire-and-forget; analytics must never break product flows. */

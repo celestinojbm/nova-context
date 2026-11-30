@@ -77,6 +77,13 @@ export const weeklyReviewResponseSchema = z.object({
   }),
   by_project: z.array(reviewProjectCountSchema),
   needs_project: z.array(reviewMomentSchema),
+  /**
+   * false cuando las recuperaciones no se registran (`NOVA_ANALYTICS=off`):
+   * sin `moment_retrievals` no se puede saber qué capturas "nunca se
+   * encontraron", así que `resurface` va vacío y `forgotten_captures` a 0 en
+   * lugar de afirmar que todo está olvidado.
+   */
+  resurface_available: z.boolean(),
   resurface: z.array(reviewMomentSchema),
   open_tasks: z.array(reviewTaskSchema),
 });

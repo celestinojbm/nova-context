@@ -181,6 +181,7 @@ describe.skipIf(!databaseUrl)("weekly review", () => {
     // tooOld queda fuera de la ventana; las de esta semana no entran.
     // oldIntent (20 días) va la última aunque tenga intención: el orden no
     // favorece al grupo "con intención" (sesgaría la falsación, THEORY §6).
+    expect(r.resurface_available).toBe(true);
     expect(r.resurface.map((x) => x.id)).toEqual([m.oldPlain, m.oldLowRank, m.oldIntent]);
     expect(r.resurface[2]!.intent_text).toBe("compare later");
     expect(r.stats.forgotten_captures).toBe(3);
@@ -242,6 +243,37 @@ describe.skipIf(!databaseUrl)("weekly review", () => {
     expect(past.stats.captures).toBe(0);
     expect(past.open_tasks.map((t) => t.title)).toEqual([]);
     await backdate(m.loose, now);
+  });
+
+  it("con NOVA_ANALYTICS=off no afirma que haya capturas olvidadas", async () => {
+    // Sin analítica no se escribe moment_retrievals: toda captura parecería
+    // "nunca encontrada". La ruta debe desactivar resurface, no mentir.
+    const offApp = await buildApp({
+      ocr: null,
+      env: loadEnv({
+        DATABASE_URL: databaseUrl,
+        NOVA_ANALYTICS: "off",
+        NOVA_RATE_LIMIT_PREFIX: `test-review-off-${stamp}`,
+      }),
+    });
+    try {
+      await offApp.ready();
+      const res = await offApp.inject({
+        method: "GET",
+        url: "/v1/review/weekly",
+        headers: { authorization: `Bearer ${alice.token}` },
+      });
+      expect(res.statusCode).toBe(200);
+      const r = weeklyReviewResponseSchema.parse(res.json());
+      expect(r.resurface_available).toBe(false);
+      expect(r.resurface).toEqual([]);
+      expect(r.stats.forgotten_captures).toBe(0);
+      // El resto de la revisión no depende de la analítica.
+      expect(r.stats.captures).toBe(3);
+      expect(r.needs_project.map((x) => x.id)).toEqual([m.loose, m.inbox]);
+    } finally {
+      await offApp.close();
+    }
   });
 
   it("registra weekly_review_opened solo con recuentos", async () => {

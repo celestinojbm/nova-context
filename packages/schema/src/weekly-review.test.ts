@@ -69,6 +69,7 @@ describe("weeklyReviewResponseSchema", () => {
     },
     by_project: [],
     needs_project: [],
+    resurface_available: true,
     resurface: [],
     open_tasks: [],
   };

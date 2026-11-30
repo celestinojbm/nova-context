@@ -64,7 +64,11 @@ export async function loadWeeklyReview(
   db: pg.Pool | pg.PoolClient,
   userId: string,
   now: Date = new Date(),
+  opts: { retrievalTracking?: boolean } = {},
 ): Promise<WeeklyReviewResponse> {
+  // Sin registro de recuperaciones (NOVA_ANALYTICS=off) toda captura parecería
+  // "nunca encontrada": no se calcula `resurface` en vez de mostrar algo falso.
+  const resurfaceAvailable = opts.retrievalTracking ?? true;
   const { weekStart, weekEnd, resurfaceStart } = weeklyReviewWindows(now);
   // $1 usuario · $2 Inbox · $3 inicio semana · $4 fin (now)
   const base = [userId, INBOX_PROJECT_NAME, weekStart, weekEnd];
@@ -98,10 +102,12 @@ export async function loadWeeklyReview(
            WHERE t.user_id = $1 AND t.status = 'open' AND t.created_at <= $4) AS open_tasks,
          (SELECT count(*)::int FROM actions a
            WHERE a.user_id = $1 AND a.status = 'proposed' AND a.created_at <= $4) AS pending_approvals,
-         (SELECT count(*)::int FROM context_moments m
-           WHERE m.user_id = $1 AND m.captured_at >= $5 AND m.captured_at < $3
-             AND ${forgotten("$6")}) AS forgotten`,
-      [...base, resurfaceStart, RETRIEVAL_TOP_K],
+         CASE WHEN $7::boolean THEN
+           (SELECT count(*)::int FROM context_moments m
+             WHERE m.user_id = $1 AND m.captured_at >= $5 AND m.captured_at < $3
+               AND ${forgotten("$6")})
+         ELSE 0 END AS forgotten`,
+      [...base, resurfaceStart, RETRIEVAL_TOP_K, resurfaceAvailable],
     ),
     db.query<{ project_id: string; name: string; is_inbox: boolean; captures: number }>(
       `SELECT p.id AS project_id, p.name, (p.name = $2) AS is_inbox, count(*)::int AS captures
@@ -124,15 +130,17 @@ export async function loadWeeklyReview(
     // tener intención hablada: la revisión empujaría hacia la recuperación justo
     // al grupo "con intención" y sesgaría la prueba de falsación (THEORY §6),
     // que compara la recuperación de capturas con y sin intención.
-    db.query<MomentRow>(
-      `SELECT ${MOMENT_SELECT}
-       FROM context_moments m LEFT JOIN projects p ON p.id = m.project_id
-       WHERE m.user_id = $1 AND m.captured_at >= $2 AND m.captured_at < $3
-         AND ${forgotten("$4")}
-       ORDER BY m.captured_at DESC, m.id
-       LIMIT $5`,
-      [userId, resurfaceStart, weekStart, RETRIEVAL_TOP_K, RESURFACE_LIMIT],
-    ),
+    resurfaceAvailable
+      ? db.query<MomentRow>(
+          `SELECT ${MOMENT_SELECT}
+           FROM context_moments m LEFT JOIN projects p ON p.id = m.project_id
+           WHERE m.user_id = $1 AND m.captured_at >= $2 AND m.captured_at < $3
+             AND ${forgotten("$4")}
+           ORDER BY m.captured_at DESC, m.id
+           LIMIT $5`,
+          [userId, resurfaceStart, weekStart, RETRIEVAL_TOP_K, RESURFACE_LIMIT],
+        )
+      : Promise.resolve({ rows: [] as MomentRow[] }),
     db.query<{
       id: string;
       title: string;
@@ -168,6 +176,7 @@ export async function loadWeeklyReview(
     },
     by_project: byProject.rows,
     needs_project: needsProject.rows.map(toReviewMoment),
+    resurface_available: resurfaceAvailable,
     resurface: resurface.rows.map(toReviewMoment),
     open_tasks: openTasks.rows.map((t) => ({
       id: t.id,

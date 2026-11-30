@@ -210,7 +210,8 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
   `needs_project` (sin proyecto o en Inbox, se vinculan desde la página), `resurface` (capturas
   de las 4 semanas previas que ninguna búsqueda con texto devolvió en el top 10,
   `RETRIEVAL_TOP_K`), tareas abiertas y aprobaciones pendientes. Registra `weekly_review_opened`
-  solo con recuentos.
+  solo con recuentos. Con `NOVA_ANALYTICS=off` no hay `moment_retrievals`: `resurface_available`
+  va a `false` y `resurface` vacío, en vez de dar todo por olvidado.
 - **Neutral con la falsación (THEORY §6):** `resurface` ordena por recencia, sin priorizar
   capturas con intención, y la web no enlaza a una búsqueda (registraría recuperaciones que
   provoca la propia página).

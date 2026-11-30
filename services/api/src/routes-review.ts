@@ -20,7 +20,9 @@ export function registerReviewRoutes(
 
   app.get("/v1/review/weekly", async (req) => {
     const userId = requireAuth(req).userId;
-    const review = await loadWeeklyReview(db, userId);
+    const review = await loadWeeklyReview(db, userId, new Date(), {
+      retrievalTracking: analytics.enabled,
+    });
     analytics.track(userId, "weekly_review_opened", {
       captures: review.stats.captures,
       needs_project: review.stats.needs_project,
