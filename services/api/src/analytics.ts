@@ -34,6 +34,8 @@ export const PRODUCT_EVENTS = [
   "task_created",
   "notion_action_executed",
   "feedback_submitted",
+  // ROADMAP Horizonte 2: el usuario abrió la revisión semanal (solo recuentos).
+  "weekly_review_opened",
 ] as const;
 export type ProductEvent = (typeof PRODUCT_EVENTS)[number];
 

@@ -203,6 +203,23 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
   y `project-write.test.ts`. El resto, `pnpm build`/`pnpm typecheck`.
 - **Verificar:** `pnpm --filter @nova/web dev` → abrir `http://localhost:3000`.
 
+### 18. Revisión semanal (ROADMAP Horizonte 2: "weekly-review surface")
+- **Qué:** `GET /v1/review/weekly` y la página web `/review`. Mitiga el riesgo "capturan pero
+  nunca vuelven". Ventana móvil de 7 días (no semana de calendario). Devuelve recuentos de la
+  semana (vinculadas = proyecto distinto de Inbox, como el alpha bar), reparto por proyecto,
+  `needs_project` (sin proyecto o en Inbox, se vinculan desde la página), `resurface` (capturas
+  de las 4 semanas previas que ninguna búsqueda con texto devolvió en el top 10,
+  `RETRIEVAL_TOP_K`), tareas abiertas y aprobaciones pendientes. Registra `weekly_review_opened`
+  solo con recuentos.
+- **Neutral con la falsación (THEORY §6):** `resurface` ordena por recencia, sin priorizar
+  capturas con intención, y la web no enlaza a una búsqueda (registraría recuperaciones que
+  provoca la propia página).
+- **Archivos:** `services/api/src/{routes-review.ts,review/weekly.ts}`,
+  `packages/schema/src/weekly-review.ts`, `apps/web/app/review/page.tsx`.
+- **Tests:** `packages/schema/src/weekly-review.test.ts`,
+  `services/api/test/integration/weekly-review.test.ts`. La página no tiene tests propios.
+- **Verificar:** `pnpm --filter @nova/api exec vitest run --dir test weekly-review`.
+
 ## Mantener este mapa
 
 - Al añadir una funcionalidad, ruta o suite nueva, actualiza su fila aquí en la misma PR.
