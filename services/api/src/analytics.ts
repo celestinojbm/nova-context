@@ -34,6 +34,8 @@ export const PRODUCT_EVENTS = [
   "task_created",
   "notion_action_executed",
   "feedback_submitted",
+  // ROADMAP Horizonte 2: el usuario abrió la revisión semanal (solo recuentos).
+  "weekly_review_opened",
 ] as const;
 export type ProductEvent = (typeof PRODUCT_EVENTS)[number];
 
@@ -51,7 +53,8 @@ export const productEventRequestSchema = z
 export class Analytics {
   constructor(
     private readonly db: pg.Pool,
-    private readonly enabled: boolean,
+    /** `NOVA_ANALYTICS=local`. Off también apaga `moment_retrievals`. */
+    readonly enabled: boolean,
   ) {}
 
   /** Fire-and-forget; analytics must never break product flows. */
