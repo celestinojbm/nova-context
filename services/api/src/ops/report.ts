@@ -1,5 +1,10 @@
 import type pg from "pg";
 import { computeAlphaBar, type AlphaBar } from "./alpha-bar.js";
+import {
+  computeCostPerUser,
+  type CostPerUser,
+  type CostUnitPrices,
+} from "./cost-per-user.js";
 
 /**
  * M13 alpha usage report — the real-world feedback loop, aggregated.
@@ -43,11 +48,19 @@ export interface AlphaReport {
   alpha_bar: AlphaBar;
   warnings: string[];
   generated_at: string;
+  /** ROADMAP Horizon-2 cost risk. Assumptions, not an invoice; see ops/cost-per-user.ts. */
+  cost_per_user: CostPerUser;
 }
 
 export async function runAlphaReport(
   db: pg.Pool | pg.Client,
-  opts: { days?: number; mediaWarnMb?: number; includeSynthetic?: boolean } = {},
+  opts: {
+    days?: number;
+    mediaWarnMb?: number;
+    includeSynthetic?: boolean;
+    /** Replaces individual §6 assumption rates. See ops/cost-per-user.ts. */
+    costPrices?: Partial<CostUnitPrices>;
+  } = {},
 ): Promise<AlphaReport> {
   const days = opts.days ?? 14;
   const mediaWarnMb = opts.mediaWarnMb ?? 1024;
@@ -126,6 +139,12 @@ export async function runAlphaReport(
     );
   }
 
+  const costPerUser = await computeCostPerUser(db, {
+    days,
+    includeSynthetic: opts.includeSynthetic ?? false,
+    prices: opts.costPrices,
+  });
+
   return {
     window_days: days,
     events: eventCounts,
@@ -165,5 +184,6 @@ export async function runAlphaReport(
     alpha_bar: alphaBar,
     warnings,
     generated_at: new Date().toISOString(),
+    cost_per_user: costPerUser,
   };
 }
