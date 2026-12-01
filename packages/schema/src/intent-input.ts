@@ -87,13 +87,17 @@ export function buildIntentInput(transcripts: readonly string[], finalText: stri
 
 /**
  * Server-side sanity check against the instruction actually received (its
- * trimmed length). Levenshtein can never exceed the longer string, and a
- * typed-only instruction has no ASR text. A report that breaks either rule is
+ * trimmed length). Levenshtein lies between the length difference and the
+ * longer string (the over-budget upper bound in `editDistance` too), and a
+ * typed-only instruction has no ASR text. A report that breaks any rule is
  * dropped, never stored — and never fails the capture.
  */
 export function isConsistentIntentInput(input: IntentInput, finalChars: number): boolean {
   if (input.voice_clips === 0) {
     return input.asr_chars === 0 && input.edit_distance === finalChars;
   }
-  return input.edit_distance <= Math.max(input.asr_chars, finalChars);
+  return (
+    input.edit_distance >= Math.abs(input.asr_chars - finalChars) &&
+    input.edit_distance <= Math.max(input.asr_chars, finalChars)
+  );
 }

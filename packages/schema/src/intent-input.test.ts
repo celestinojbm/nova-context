@@ -93,6 +93,31 @@ describe("isConsistentIntentInput", () => {
       false,
     );
   });
+
+  it("rejects a distance below the length difference (e.g. a fake 'untouched')", () => {
+    // 5 ASR chars cannot become 100 submitted chars with 0 (or 94) edits.
+    expect(isConsistentIntentInput({ voice_clips: 1, asr_chars: 5, edit_distance: 0 }, 100)).toBe(
+      false,
+    );
+    expect(isConsistentIntentInput({ voice_clips: 1, asr_chars: 5, edit_distance: 94 }, 100)).toBe(
+      false,
+    );
+    expect(isConsistentIntentInput({ voice_clips: 1, asr_chars: 5, edit_distance: 95 }, 100)).toBe(
+      true,
+    );
+    // All transcripts empty: the distance must be exactly the submitted length.
+    expect(isConsistentIntentInput({ voice_clips: 2, asr_chars: 0, edit_distance: 3 }, 7)).toBe(
+      false,
+    );
+  });
+
+  it("accepts the over-budget upper bound editDistance falls back to", () => {
+    const side = Math.ceil(Math.sqrt(EDIT_DISTANCE_MAX_CELLS)) + 1;
+    const asr = "a".repeat(side);
+    const final = "b".repeat(side + 5);
+    const input = buildIntentInput([asr], final);
+    expect(isConsistentIntentInput(input, final.length)).toBe(true);
+  });
 });
 
 describe("schema", () => {

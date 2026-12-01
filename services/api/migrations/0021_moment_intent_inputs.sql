@@ -27,7 +27,8 @@ CREATE TABLE IF NOT EXISTS moment_intent_inputs (
   edit_distance integer NOT NULL CHECK (edit_distance >= 0),
   created_at    timestamptz NOT NULL DEFAULT now(),
   CHECK (voice_clips > 0 OR asr_chars = 0),
-  CHECK (edit_distance <= greatest(asr_chars, final_chars))
+  CHECK (edit_distance <= greatest(asr_chars, final_chars)),
+  CHECK (edit_distance >= abs(asr_chars - final_chars))
 );
 
 CREATE INDEX IF NOT EXISTS idx_moment_intent_inputs_user
