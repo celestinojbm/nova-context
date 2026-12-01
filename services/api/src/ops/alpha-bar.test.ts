@@ -13,6 +13,9 @@ const passing: AlphaBarInputs = {
   capture_to_action_p75_seconds: 21.34,
   week4_eligible_users: 10,
   week4_retained_users: 6,
+  kept_action_eligible_captures: 10,
+  kept_action_captures: 7, // 0.7 > 0.6
+  kept_action_auto_only_captures: 2, // 5 of 10 kept through a user approval
   captures_with_intent: 120,
   captures_with_intent_actioned: 60,
   captures_with_intent_linked: 72,
@@ -33,6 +36,17 @@ describe("evaluateAlphaBar", () => {
     expect(bar.metrics.capture_to_action_p75_seconds).toMatchObject({ value: 21.3, status: "pass" });
     expect(bar.metrics.week4_retention).toMatchObject({ value: 0.6, status: "pass" });
     expect(bar.detail.linked_share_incl_inbox).toBe(0.75);
+    expect(bar.kept_actions).toMatchObject({
+      rate: 0.7,
+      target: "> 0.6",
+      kill_below: 0.4,
+      status: "pass",
+      signal: "pass",
+      eligible_captures: 10,
+      kept_captures: 7,
+      auto_only_captures: 2,
+      user_confirmed_rate: 0.5,
+    });
   });
 
   it("uses the roadmap's strict inequalities at the exact thresholds", () => {
@@ -77,6 +91,9 @@ describe("evaluateAlphaBar", () => {
       capture_to_action_p75_seconds: null,
       week4_eligible_users: 0,
       week4_retained_users: 0,
+      kept_action_eligible_captures: 0,
+      kept_action_captures: 0,
+      kept_action_auto_only_captures: 0,
       captures_with_intent: 0,
       captures_with_intent_actioned: 0,
       captures_with_intent_linked: 0,
@@ -96,6 +113,12 @@ describe("evaluateAlphaBar", () => {
       expect(bar.metrics[key]).toMatchObject({ value: null, status: "insufficient_data" });
     }
     expect(bar.verdict).toBe("not_met");
+    expect(bar.kept_actions).toMatchObject({
+      rate: null,
+      status: "insufficient_data",
+      signal: "insufficient_data",
+      user_confirmed_rate: null,
+    });
     expect(bar.intent_split.with_intent.action_rate).toBeNull();
     expect(bar.intent_split.with_intent.retrieval_rate).toBeNull();
     expect(bar.intent_split.without_intent.linked_rate).toBeNull();
@@ -143,5 +166,93 @@ describe("evaluateAlphaBar", () => {
     expect(bar.verdict).toBe("met");
     // The displayed value is still rounded.
     expect(bar.metrics.capture_to_action_p75_seconds.value).toBe(30);
+  });
+
+  it("scores kept actions against the thesis bar and the kill line, without moving the verdict", () => {
+    const above = evaluateAlphaBar(passing);
+    expect(above.verdict).toBe("met");
+    expect(above.kept_actions.signal).toBe("pass");
+
+    // Exactly 0.6 is not "> 0.6", and not "< 0.4" → watch, verdict untouched.
+    const onTarget = evaluateAlphaBar({
+      ...passing,
+      kept_action_captures: 6,
+    });
+    expect(onTarget.kept_actions).toMatchObject({ rate: 0.6, status: "fail", signal: "watch" });
+    expect(onTarget.verdict).toBe("met");
+
+    // Exactly 0.4 is the kill line's floor (kill is strictly below).
+    const onKill = evaluateAlphaBar({
+      ...passing,
+      kept_action_eligible_captures: 10,
+      kept_action_captures: 4,
+    });
+    expect(onKill.kept_actions).toMatchObject({ rate: 0.4, status: "fail", signal: "watch" });
+    expect(onKill.verdict).toBe("met");
+
+    const killed = evaluateAlphaBar({
+      ...passing,
+      kept_action_captures: 3, // 0.3
+    });
+    expect(killed.kept_actions).toMatchObject({ rate: 0.3, status: "fail", signal: "kill" });
+    expect(killed.verdict).toBe("met");
+
+    // A hair over 0.6 passes on the raw rate; display rounding is separate.
+    const hair = evaluateAlphaBar({
+      ...passing,
+      kept_action_eligible_captures: 1000,
+      kept_action_captures: 601,
+    });
+    expect(hair.kept_actions.status).toBe("pass");
+    expect(hair.kept_actions.signal).toBe("pass");
+
+    const justUnderKill = evaluateAlphaBar({
+      ...passing,
+      kept_action_eligible_captures: 1000,
+      kept_action_captures: 399,
+    });
+    expect(justUnderKill.kept_actions.signal).toBe("kill");
+    expect(justUnderKill.verdict).toBe("met");
+
+    // Below the sample floor: no signal, and the roadmap verdict still stands.
+    const tiny = evaluateAlphaBar({
+      ...passing,
+      kept_action_eligible_captures: ALPHA_BAR_MIN_SAMPLE - 1,
+      kept_action_captures: 0,
+    });
+    expect(tiny.kept_actions).toMatchObject({
+      rate: 0,
+      status: "insufficient_data",
+      signal: "insufficient_data",
+      eligible_captures: 4,
+    });
+    expect(tiny.verdict).toBe("met");
+  });
+
+  it("separates Tier-0 auto-kept captures from user-confirmed ones without moving the signal", () => {
+    // Every kept capture is a Tier-0 task Nova inserted as 'done' at capture
+    // time: the rate clears the thesis bar with zero user confirmations.
+    const allAuto = evaluateAlphaBar({
+      ...passing,
+      kept_action_eligible_captures: 10,
+      kept_action_captures: 8,
+      kept_action_auto_only_captures: 8,
+    });
+    expect(allAuto.kept_actions).toMatchObject({
+      rate: 0.8,
+      status: "pass",
+      signal: "pass",
+      auto_only_captures: 8,
+      user_confirmed_rate: 0,
+    });
+
+    const noneAuto = evaluateAlphaBar({
+      ...passing,
+      kept_action_eligible_captures: 10,
+      kept_action_captures: 8,
+      kept_action_auto_only_captures: 0,
+    });
+    expect(noneAuto.kept_actions.user_confirmed_rate).toBe(0.8);
+    expect(noneAuto.kept_actions.signal).toBe("pass");
   });
 });
