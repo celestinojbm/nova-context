@@ -158,6 +158,16 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
   sale en el export de cuenta y se borra con la captura y con la cuenta. "Devuelta" no es
   "usada": la web no tiene vista de abrir una captura. Test:
   `services/api/test/integration/moment-retrievals.test.ts`.
+- **Calidad del ASR (riesgo de ROADMAP Horizonte 2):** la extensión envía en cada captura
+  `intent_input` (`packages/schema/src/intent-input.ts`): clips de voz, caracteres que dio el ASR
+  y distancia de Levenshtein entre ese texto y la instrucción enviada. Solo números, nunca texto.
+  El servidor mide la longitud final **antes** de la redacción, descarta informes incoherentes
+  sin fallar la captura y lo guarda en `moment_intent_inputs` (migración 0021); respeta
+  `NOVA_ANALYTICS=off`, sale en el export y se borra con la captura y con la cuenta. `ops:report`
+  publica `asr_quality` (fallos y transcripciones vacías, cuota de voz, p50/p75 de corrección,
+  descartadas). Sin umbral: el roadmap no lo da. Código: `services/api/src/ops/asr-quality.ts`.
+  Tests: `packages/schema/src/intent-input.test.ts`, `services/api/src/ops/asr-quality.test.ts`,
+  `services/api/test/integration/asr-quality.test.ts`.
 - **Archivos:** `services/api/src/routes-feedback.ts`, `routes-m4.ts` (`/v1/events`, `/v1/audit`),
   `services/api/src/analytics.ts`, `packages/schema/src/feedback.ts`, web `apps/web/app/audit/`.
 - **Tests:** `services/api/test/integration/{alpha-feedback,alpha-ops,alpha-blockers,m4}.test.ts`.

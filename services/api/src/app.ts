@@ -409,6 +409,9 @@ export async function buildApp({
     // intent parsing, suggestions, storage, enrichment, and audit all see
     // only the redacted form. Screenshots (data: URLs) pass through; visual
     // redaction is a documented v0 gap.
+    // ASR-quality instrumentation compares against what the user submitted,
+    // so measure it before redaction rewrites the text.
+    const intentFinalChars = body.intent_text?.trim().length ?? 0;
     let redactionTally: Map<RedactionType, number> | null = null;
     if (redactionOn) {
       redactionTally = new Map();
@@ -517,6 +520,8 @@ export async function buildApp({
         req.log.error({ err }, "media pipeline store failed");
       }
     }
+
+    void analytics.trackIntentInput(userId, moment.id, body.intent_input, intentFinalChars);
 
     // Enqueue async enrichment. A queue failure must never fail the capture:
     // downgrade the moment to 'skipped' and move on.

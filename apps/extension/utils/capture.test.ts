@@ -2,6 +2,7 @@ import {
   MIN_ANALYSIS_HEIGHT,
   MIN_ANALYSIS_WIDTH,
 } from "@nova/context-engine/visual-redaction";
+import { createContextMomentRequestSchema } from "@nova/schema";
 import { describe, expect, it } from "vitest";
 import {
   CAPTURE_MAX_WIDTH,
@@ -10,6 +11,8 @@ import {
   LIVE_FRAME_QUALITY,
   MIN_CAPTURE_HEIGHT,
   MIN_CAPTURE_WIDTH,
+  type CaptureDraft,
+  toCreateMomentRequest,
 } from "./capture.js";
 
 /**
@@ -39,5 +42,43 @@ describe("M19A capture constants track the server floor", () => {
     // the bytes. Live frames trade a little quality for the buffer budget.
     expect(CAPTURE_QUALITY).toBeGreaterThanOrEqual(0.7);
     expect(LIVE_FRAME_QUALITY).toBeGreaterThanOrEqual(0.5);
+  });
+});
+
+/**
+ * ASR-quality instrumentation (PR #56): the report is telemetry, so it must
+ * never be the reason a capture fails. The request schema is strict, so an
+ * out-of-range report has to be dropped client-side, not sent.
+ */
+describe("toCreateMomentRequest intent_input", () => {
+  const draft: CaptureDraft = {
+    page: {
+      title: "Page",
+      url: "https://example.com/",
+      main_text: "body",
+      selected_text: null,
+      meta_description: "",
+      headings: [],
+      viewport: { w: 1280, h: 800 },
+    },
+    screenshotDataUrl: null,
+  };
+
+  it("attaches a valid report", () => {
+    const report = { voice_clips: 1, asr_chars: 5, edit_distance: 0 };
+    const req = toCreateMomentRequest(draft, "hello", null, report);
+    expect(req.intent_input).toEqual(report);
+    expect(createContextMomentRequestSchema.safeParse(req).success).toBe(true);
+  });
+
+  it("omits the field when there is no report", () => {
+    expect(toCreateMomentRequest(draft, "hello", null)).not.toHaveProperty("intent_input");
+  });
+
+  it("drops an out-of-range report instead of sending a request the server rejects", () => {
+    const report = { voice_clips: 101, asr_chars: 5, edit_distance: 0 };
+    const req = toCreateMomentRequest(draft, "hello", null, report);
+    expect(req).not.toHaveProperty("intent_input");
+    expect(createContextMomentRequestSchema.safeParse(req).success).toBe(true);
   });
 });

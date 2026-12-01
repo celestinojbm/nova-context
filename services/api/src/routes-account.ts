@@ -62,6 +62,7 @@ export function registerAccountRoutes(app: FastifyInstance, deps: AccountRouteDe
       events,
       versions,
       retrievals,
+      intentInputs,
     ] = await Promise.all([
         db.query(
           `SELECT id, email, display_name, created_at FROM users WHERE id = $1`,
@@ -119,6 +120,12 @@ export function registerAccountRoutes(app: FastifyInstance, deps: AccountRouteDe
         db.query(
           `SELECT moment_id, search_hits, best_rank, first_retrieved_at, last_retrieved_at
            FROM moment_retrievals WHERE user_id = $1 ORDER BY first_retrieved_at ASC`,
+          [userId],
+        ),
+        // Migration 0021: how each instruction was produced (counters only).
+        db.query(
+          `SELECT moment_id, voice_clips, asr_chars, final_chars, edit_distance, created_at
+           FROM moment_intent_inputs WHERE user_id = $1 ORDER BY created_at ASC`,
           [userId],
         ),
       ]);
@@ -190,6 +197,7 @@ export function registerAccountRoutes(app: FastifyInstance, deps: AccountRouteDe
       product_events: events.rows,
       enrichment_versions: versions.rows,
       moment_retrievals: retrievals.rows,
+      moment_intent_inputs: intentInputs.rows,
     };
   });
 
@@ -376,7 +384,8 @@ export function registerAccountRoutes(app: FastifyInstance, deps: AccountRouteDe
       // Cascades: projects, moments (→ moment_media, entity_mentions,
       // memory_items, enrichment_versions), tasks, actions, entities,
       // embeddings, sessions, pairing_codes, oauth_states,
-      // integration_connections, audit_log, product_events, moment_retrievals.
+      // integration_connections, audit_log, product_events, moment_retrievals,
+      // moment_intent_inputs.
       await client.query(`DELETE FROM users WHERE id = $1`, [auth.userId]);
       await client.query("COMMIT");
     } catch (err) {
