@@ -43,8 +43,12 @@ import type pg from "pg";
  *     card left proposed, or confirmed on day 8, is ignored. Rejected is
  *     never kept. There is no task-delete API: a Tier-0 task the user merely
  *     stops looking at still counts as kept, and deleting the capture removes
- *     it from the cohort entirely. Reported beside the roadmap metrics; it
- *     does NOT enter `verdict` (that stays the five ROADMAP bars).
+ *     it from the cohort entirely. Tier-0 tasks are inserted 'done' at
+ *     capture time, so a capture with a task intent is "kept" from second
+ *     zero; `auto_only_captures` counts those and `user_confirmed_rate`
+ *     keeps only actions the user approved, so the auto share is visible.
+ *     Reported beside the roadmap metrics; it does NOT enter `verdict`
+ *     (that stays the five ROADMAP bars).
  *   - Intent split (theory falsification test, THEORY §6): window captures
  *     with vs. without an intent utterance, and for each arm the share that
  *     was project-linked (Inbox excluded, as above), led to a confirmed
@@ -94,6 +98,12 @@ export interface AlphaBarInputs {
   kept_action_eligible_captures: number;
   /** Eligible captures with a confirmed, unrejected action inside the 7 days. */
   kept_action_captures: number;
+  /**
+   * Subset of `kept_action_captures` whose only qualifying action is a Tier-0
+   * auto action (no approved_at). Nova inserts those as 'done' at capture
+   * time, so they are "kept" without the user ever acting on them.
+   */
+  kept_action_auto_only_captures: number;
   captures_with_intent: number;
   captures_with_intent_actioned: number;
   captures_with_intent_linked: number;
@@ -123,6 +133,18 @@ export interface KeptActions {
   signal: KeptActionSignal;
   eligible_captures: number;
   kept_captures: number;
+  /**
+   * Kept captures whose only qualifying action is a Tier-0 auto action
+   * (status 'done' with no approved_at, inserted at capture time). The user
+   * never touched them, so they inflate `rate` without being a user signal.
+   */
+  auto_only_captures: number;
+  /**
+   * Share of eligible captures kept through an action the user explicitly
+   * confirmed (approved_at set). Informational: `status` and `signal` judge
+   * `rate`, but a `rate` held up by auto actions shows here as a gap.
+   */
+  user_confirmed_rate: number | null;
 }
 
 export interface AlphaBarMetric {
@@ -198,7 +220,7 @@ function metric(
 
 const rawRatio = (num: number, den: number): number | null => (den > 0 ? num / den : null);
 
-function evaluateKeptActions(eligible: number, kept: number): KeptActions {
+function evaluateKeptActions(eligible: number, kept: number, autoOnly: number): KeptActions {
   const raw = rawRatio(kept, eligible);
   const judged = metric(
     raw,
@@ -222,6 +244,8 @@ function evaluateKeptActions(eligible: number, kept: number): KeptActions {
     signal,
     eligible_captures: eligible,
     kept_captures: kept,
+    auto_only_captures: autoOnly,
+    user_confirmed_rate: ratio(kept - autoOnly, eligible),
   };
 }
 
@@ -295,6 +319,7 @@ export function evaluateAlphaBar(inputs: AlphaBarInputs): AlphaBar {
     kept_actions: evaluateKeptActions(
       inputs.kept_action_eligible_captures,
       inputs.kept_action_captures,
+      inputs.kept_action_auto_only_captures,
     ),
     intent_split: {
       with_intent: {
@@ -453,20 +478,30 @@ export async function collectAlphaBarInputs(
   const l = latency.rows[0]!;
   // Matured captures only. Same population as the rest of the bar, but not
   // the `days` window: each capture is scored once, when its 7 days close.
-  const keptActions = await db.query<{ eligible: string; kept: string }>(
-    `${base}
+  // `user_kept` narrows `kept` to actions the user explicitly confirmed
+  // (approved_at set): a Tier-0 task is inserted 'done' at capture time, so
+  // it would be "kept" with no user act at all.
+  const keptActions = await db.query<{ eligible: string; kept: string; user_kept: string }>(
+    `${base},
+    mature AS (
+      SELECT m.id, m.created_at FROM context_moments m
+      JOIN pop ON pop.id = m.user_id, ref
+      WHERE m.created_at <= ref.now - make_interval(days => $5::int)
+    ),
+    q AS (
+      SELECT a.moment_id, a.approved_at FROM actions a
+      JOIN mature ON mature.id = a.moment_id
+      WHERE a.status IS DISTINCT FROM 'rejected'
+        AND ${CONFIRMED}
+        AND coalesce(a.approved_at, a.created_at)
+            <= mature.created_at + make_interval(days => $5::int)
+    )
     SELECT count(*) AS eligible,
+      count(*) FILTER (WHERE EXISTS (SELECT 1 FROM q WHERE q.moment_id = mature.id)) AS kept,
       count(*) FILTER (WHERE EXISTS (
-        SELECT 1 FROM actions a
-        WHERE a.moment_id = m.id
-          AND a.status IS DISTINCT FROM 'rejected'
-          AND ${CONFIRMED}
-          AND coalesce(a.approved_at, a.created_at)
-              <= m.created_at + make_interval(days => $5::int)
-      )) AS kept
-    FROM context_moments m
-    JOIN pop ON pop.id = m.user_id, ref
-    WHERE m.created_at <= ref.now - make_interval(days => $5::int)`,
+        SELECT 1 FROM q WHERE q.moment_id = mature.id AND q.approved_at IS NOT NULL
+      )) AS user_kept
+    FROM mature`,
     [...params.slice(0, 4), KEPT_ACTION_MATURITY_DAYS],
   );
 
@@ -486,6 +521,7 @@ export async function collectAlphaBarInputs(
     week4_retained_users: Number(r.retained),
     kept_action_eligible_captures: Number(k.eligible),
     kept_action_captures: Number(k.kept),
+    kept_action_auto_only_captures: Number(k.kept) - Number(k.user_kept),
     captures_with_intent: Number(c.with_intent),
     captures_with_intent_actioned: Number(c.with_intent_actioned),
     captures_with_intent_linked: Number(c.with_intent_linked),

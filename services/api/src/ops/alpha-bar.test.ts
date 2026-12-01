@@ -15,6 +15,7 @@ const passing: AlphaBarInputs = {
   week4_retained_users: 6,
   kept_action_eligible_captures: 10,
   kept_action_captures: 7, // 0.7 > 0.6
+  kept_action_auto_only_captures: 2, // 5 of 10 kept through a user approval
   captures_with_intent: 120,
   captures_with_intent_actioned: 60,
   captures_with_intent_linked: 72,
@@ -43,6 +44,8 @@ describe("evaluateAlphaBar", () => {
       signal: "pass",
       eligible_captures: 10,
       kept_captures: 7,
+      auto_only_captures: 2,
+      user_confirmed_rate: 0.5,
     });
   });
 
@@ -90,6 +93,7 @@ describe("evaluateAlphaBar", () => {
       week4_retained_users: 0,
       kept_action_eligible_captures: 0,
       kept_action_captures: 0,
+      kept_action_auto_only_captures: 0,
       captures_with_intent: 0,
       captures_with_intent_actioned: 0,
       captures_with_intent_linked: 0,
@@ -113,6 +117,7 @@ describe("evaluateAlphaBar", () => {
       rate: null,
       status: "insufficient_data",
       signal: "insufficient_data",
+      user_confirmed_rate: null,
     });
     expect(bar.intent_split.with_intent.action_rate).toBeNull();
     expect(bar.intent_split.with_intent.retrieval_rate).toBeNull();
@@ -222,5 +227,32 @@ describe("evaluateAlphaBar", () => {
       eligible_captures: 4,
     });
     expect(tiny.verdict).toBe("met");
+  });
+
+  it("separates Tier-0 auto-kept captures from user-confirmed ones without moving the signal", () => {
+    // Every kept capture is a Tier-0 task Nova inserted as 'done' at capture
+    // time: the rate clears the thesis bar with zero user confirmations.
+    const allAuto = evaluateAlphaBar({
+      ...passing,
+      kept_action_eligible_captures: 10,
+      kept_action_captures: 8,
+      kept_action_auto_only_captures: 8,
+    });
+    expect(allAuto.kept_actions).toMatchObject({
+      rate: 0.8,
+      status: "pass",
+      signal: "pass",
+      auto_only_captures: 8,
+      user_confirmed_rate: 0,
+    });
+
+    const noneAuto = evaluateAlphaBar({
+      ...passing,
+      kept_action_eligible_captures: 10,
+      kept_action_captures: 8,
+      kept_action_auto_only_captures: 0,
+    });
+    expect(noneAuto.kept_actions.user_confirmed_rate).toBe(0.8);
+    expect(noneAuto.kept_actions.signal).toBe("pass");
   });
 });

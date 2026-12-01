@@ -322,6 +322,7 @@ describe.skipIf(!databaseUrl)("alpha bar (ROADMAP Horizon 2 metrics)", () => {
     expect(cohort.window_captures).toBe(5);
     expect(cohort.kept_action_eligible_captures).toBe(2);
     expect(cohort.kept_action_captures).toBe(0);
+    expect(cohort.kept_action_auto_only_captures).toBe(0);
   });
 
   it("keeps an action only when it was confirmed within 7 days and not rejected", async () => {
@@ -367,6 +368,9 @@ describe.skipIf(!databaseUrl)("alpha bar (ROADMAP Horizon 2 metrics)", () => {
       // the day-7 capture, and the confirmation at exactly 7 days.
       expect(inputs.kept_action_eligible_captures).toBe(10);
       expect(inputs.kept_action_captures).toBe(5);
+      // Two of the five are Tier-0 shapes (done, no approved_at): the
+      // 14-day and the 7-day captures. The other three were approved.
+      expect(inputs.kept_action_auto_only_captures).toBe(2);
 
       // A 1-day report window sees none of these captures, and the rate does not move.
       const narrow = await collectAlphaBarInputs(db, { days: 1, userIds: ids });
@@ -381,6 +385,7 @@ describe.skipIf(!databaseUrl)("alpha bar (ROADMAP Horizon 2 metrics)", () => {
       });
       expect(withSynth.kept_action_eligible_captures).toBe(11);
       expect(withSynth.kept_action_captures).toBe(6);
+      expect(withSynth.kept_action_auto_only_captures).toBe(3);
 
       // Same clock as the seeds. Three days earlier, captures younger than 10
       // days have not closed their 7-day window.
@@ -394,6 +399,7 @@ describe.skipIf(!databaseUrl)("alpha bar (ROADMAP Horizon 2 metrics)", () => {
       });
       expect(shifted.kept_action_eligible_captures).toBe(8);
       expect(shifted.kept_action_captures).toBe(4);
+      expect(shifted.kept_action_auto_only_captures).toBe(1);
 
       const bar = await computeAlphaBar(db, { days: 14, userIds: [eveId] });
       expect(bar.kept_actions).toMatchObject({
@@ -402,6 +408,8 @@ describe.skipIf(!databaseUrl)("alpha bar (ROADMAP Horizon 2 metrics)", () => {
         signal: "watch",
         eligible_captures: 10,
         kept_captures: 5,
+        auto_only_captures: 2,
+        user_confirmed_rate: 0.3,
       });
       // One active user fails the roadmap head count. The kept-action signal
       // does not have to agree with that verdict.
@@ -410,6 +418,32 @@ describe.skipIf(!databaseUrl)("alpha bar (ROADMAP Horizon 2 metrics)", () => {
       expect(JSON.stringify(bar)).not.toContain(SECRET_TEXT);
     } finally {
       await db.query(`DELETE FROM users WHERE id = ANY($1::uuid[])`, [[eveId, synthKeptId]]);
+    }
+  });
+
+  it("counts a capture as auto-only only when no qualifying action was user-approved", async () => {
+    const userId = await seedUser(`alpha-bar-auto-${stamp}@example.test`, 0);
+    const day = 24 * 3600;
+    try {
+      const autoOnly = await seedMoment(userId, 10);
+      const both = await seedMoment(userId, 11);
+      const approvedLate = await seedMoment(userId, 12);
+      // Tier-0 shape only.
+      await seedKeptAction(userId, autoOnly, { status: "done", approvedAfterSeconds: null });
+      // Tier-0 task plus a Tier-1 card the user approved on day 1.
+      await seedKeptAction(userId, both, { status: "done", approvedAfterSeconds: null });
+      await seedKeptAction(userId, both, { status: "queued", approvedAfterSeconds: day });
+      // Tier-0 task plus an approval on day 8: the approval does not qualify,
+      // so the capture is still kept only through the auto action.
+      await seedKeptAction(userId, approvedLate, { status: "done", approvedAfterSeconds: null });
+      await seedKeptAction(userId, approvedLate, { status: "queued", approvedAfterSeconds: 8 * day });
+
+      const inputs = await collectAlphaBarInputs(db, { days: 14, userIds: [userId] });
+      expect(inputs.kept_action_eligible_captures).toBe(3);
+      expect(inputs.kept_action_captures).toBe(3);
+      expect(inputs.kept_action_auto_only_captures).toBe(2);
+    } finally {
+      await db.query(`DELETE FROM users WHERE id = $1`, [userId]);
     }
   });
 });
