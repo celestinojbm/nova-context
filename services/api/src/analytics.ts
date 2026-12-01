@@ -1,4 +1,5 @@
 import type pg from "pg";
+import { type IntentInput, isConsistentIntentInput } from "@nova/schema";
 import { z } from "zod";
 
 /**
@@ -98,6 +99,40 @@ export class Analytics {
                best_rank = least(moment_retrievals.best_rank, EXCLUDED.best_rank),
                last_retrieved_at = now()`,
         [userId, [...momentIdsInRankOrder], ranks],
+      )
+      .then(
+        () => undefined,
+        () => {
+          /* dropped on error, by design */
+        },
+      );
+  }
+
+  /**
+   * ASR-quality instrumentation (migration 0021, ROADMAP Horizon 2 risk):
+   * how this capture's instruction was produced — counters only, never text.
+   * `finalChars` is the trimmed length of the instruction as the server
+   * received it, before redaction. A report inconsistent with it (the client
+   * is not trusted for arithmetic) is dropped, never stored, and never fails
+   * the capture. Same off-switch and fire-and-forget contract as `track`.
+   */
+  trackIntentInput(
+    userId: string,
+    momentId: string,
+    input: IntentInput | undefined,
+    finalChars: number,
+  ): Promise<void> {
+    if (!this.enabled || !input || !isConsistentIntentInput(input, finalChars)) {
+      return Promise.resolve();
+    }
+    return this.db
+      .query(
+        `INSERT INTO moment_intent_inputs
+           (moment_id, user_id, voice_clips, asr_chars, final_chars, edit_distance)
+         SELECT m.id, m.user_id, $3, $4, $5, $6
+         FROM context_moments m WHERE m.id = $2 AND m.user_id = $1
+         ON CONFLICT (moment_id) DO NOTHING`,
+        [userId, momentId, input.voice_clips, input.asr_chars, finalChars, input.edit_distance],
       )
       .then(
         () => undefined,

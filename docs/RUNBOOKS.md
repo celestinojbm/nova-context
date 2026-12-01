@@ -220,6 +220,31 @@ values are unreachable); embeddings leg off (no OPENAI_API_KEY) → keyword
 only; enrichment still queued (worker down) → no summary/embedding yet;
 prefix shorter than the stemmed token (search v2 falls back automatically).
 
+## ASR quality (when transcription is on)
+
+Trigger: you turned transcription on (`OPENAI_API_KEY`), or users say voice
+"doesn't understand them". Read `asr_quality` in `ops:report`. It has no
+pass/fail: the roadmap names the risk (accented/noisy speech) without a
+number.
+
+```bash
+pnpm --filter @nova/api ops:report -- --days=7 | jq .asr_quality
+```
+- `transcription.failure_rate` / `empty_rate` — the provider failed, or
+  returned nothing. Failures are only counted with `NOVA_ANALYTICS=local`.
+- `corrections.correction_ratio_p75` — how much of the transcript users
+  rewrote (0 = sent as transcribed, 1 = nothing survived). It includes text
+  typed next to the transcript. `heavy_share` = share at ≥ 0.5.
+- `corrections.discarded` — voice captures sent with an empty instruction.
+- `captures.uninstrumented_with_intent` — captures from older extension
+  builds; while it is large the ratios describe only the updated clients.
+- `insufficient_data: true` → fewer than 5 voice captures; don't read the
+  percentiles yet.
+
+The numbers say *that* voice causes friction, never *why*: accent, noise
+and a change of mind look the same. Ask the users with heavy corrections
+(feedback channel) before changing provider or prompts.
+
 ## Alpha triage loop (weekly)
 
 ```bash
