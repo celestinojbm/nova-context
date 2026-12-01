@@ -33,6 +33,18 @@ import type pg from "pg";
  *     invoke-to-confirmed figure.
  *   - Week-4 retention: users who signed up ≥28 days before `now`, retained
  *     if they captured in days [21, 28) after signup. Independent of `days`.
+ *   - Kept-action rate (MVP_SCOPE thesis 1 and the §9 kill line): of captures
+ *     at least KEPT_ACTION_MATURITY_DAYS (7) old — independent of `days`, same
+ *     idea as week-4 retention — the share that produced an action the user
+ *     confirmed within those 7 days and did not reject. Confirmation is the
+ *     same predicate as capture-to-action (approved_at, or status
+ *     approved/executing/done for Tier-0). "Within 7 days" is
+ *     coalesce(approved_at, created_at) <= moment.created_at + 7 days, so a
+ *     card left proposed, or confirmed on day 8, is ignored. Rejected is
+ *     never kept. There is no task-delete API: a Tier-0 task the user merely
+ *     stops looking at still counts as kept, and deleting the capture removes
+ *     it from the cohort entirely. Reported beside the roadmap metrics; it
+ *     does NOT enter `verdict` (that stays the five ROADMAP bars).
  *   - Intent split (theory falsification test, THEORY §6): window captures
  *     with vs. without an intent utterance, and for each arm the share that
  *     was project-linked (Inbox excluded, as above), led to a confirmed
@@ -49,6 +61,15 @@ export const ALPHA_BAR_TARGETS = {
   capture_to_action_p75_seconds: 30, // strictly less than
   week4_retention: 0.5, // strictly greater than
 } as const;
+
+/** A capture is scored only once this many days have passed (MVP_SCOPE §1, §9). */
+export const KEPT_ACTION_MATURITY_DAYS = 7;
+
+/** Thesis-1 success bar: share of matured captures that produced a kept action. */
+export const KEPT_ACTION_TARGET = 0.6; // strictly greater than
+
+/** §9 kill/pivot line. Strictly below this is `kill`; the band up to the target is `watch`. */
+export const KEPT_ACTION_KILL_BELOW = 0.4;
 
 /** Below this sample size a ratio/percentile is reported as insufficient. */
 export const ALPHA_BAR_MIN_SAMPLE = 5;
@@ -69,6 +90,10 @@ export interface AlphaBarInputs {
   capture_to_action_p75_seconds: number | null;
   week4_eligible_users: number;
   week4_retained_users: number;
+  /** Captures old enough for the 7-day kept-action observation to have closed. */
+  kept_action_eligible_captures: number;
+  /** Eligible captures with a confirmed, unrejected action inside the 7 days. */
+  kept_action_captures: number;
   captures_with_intent: number;
   captures_with_intent_actioned: number;
   captures_with_intent_linked: number;
@@ -80,6 +105,25 @@ export interface AlphaBarInputs {
 }
 
 export type AlphaBarStatus = "pass" | "fail" | "insufficient_data";
+
+/**
+ * Kept-action signal against BOTH lines in MVP_SCOPE, not only the success bar:
+ * `pass` above the thesis target, `kill` under the §9 line, `watch` between them.
+ */
+export type KeptActionSignal = "pass" | "watch" | "kill" | "insufficient_data";
+
+export interface KeptActions {
+  rate: number | null;
+  /** Success bar, same shape as the other targets (`> 0.6`). */
+  target: string;
+  /** Kill/pivot line from MVP_SCOPE §9. Strictly below this is `kill`. */
+  kill_below: number;
+  /** Judged only against `target`. Does not feed `verdict`. */
+  status: AlphaBarStatus;
+  signal: KeptActionSignal;
+  eligible_captures: number;
+  kept_captures: number;
+}
 
 export interface AlphaBarMetric {
   value: number | null;
@@ -112,6 +156,11 @@ export interface AlphaBar {
     week4_eligible_users: number;
     week4_retained_users: number;
   };
+  /**
+   * Thesis-1 kept-action rate (MVP_SCOPE §1 and the §9 kill line).
+   * Sibling of `metrics`, not one of them: `verdict` stays the five ROADMAP bars.
+   */
+  kept_actions: KeptActions;
   intent_split: {
     with_intent: IntentSplitArm;
     without_intent: IntentSplitArm;
@@ -148,6 +197,33 @@ function metric(
 }
 
 const rawRatio = (num: number, den: number): number | null => (den > 0 ? num / den : null);
+
+function evaluateKeptActions(eligible: number, kept: number): KeptActions {
+  const raw = rawRatio(kept, eligible);
+  const judged = metric(
+    raw,
+    eligible,
+    `> ${KEPT_ACTION_TARGET}`,
+    (v) => v > KEPT_ACTION_TARGET,
+  );
+  const signal: KeptActionSignal =
+    judged.status === "insufficient_data" || raw === null
+      ? "insufficient_data"
+      : raw > KEPT_ACTION_TARGET
+        ? "pass"
+        : raw < KEPT_ACTION_KILL_BELOW
+          ? "kill"
+          : "watch";
+  return {
+    rate: judged.value,
+    target: judged.target,
+    kill_below: KEPT_ACTION_KILL_BELOW,
+    status: judged.status,
+    signal,
+    eligible_captures: eligible,
+    kept_captures: kept,
+  };
+}
 
 /** Pure: raw inputs → metrics with targets and statuses. */
 export function evaluateAlphaBar(inputs: AlphaBarInputs): AlphaBar {
@@ -216,6 +292,10 @@ export function evaluateAlphaBar(inputs: AlphaBarInputs): AlphaBar {
       week4_eligible_users: inputs.week4_eligible_users,
       week4_retained_users: inputs.week4_retained_users,
     },
+    kept_actions: evaluateKeptActions(
+      inputs.kept_action_eligible_captures,
+      inputs.kept_action_captures,
+    ),
     intent_split: {
       with_intent: {
         captures: inputs.captures_with_intent,
@@ -371,7 +451,27 @@ export async function collectAlphaBarInputs(
 
   const c = captures.rows[0]!;
   const l = latency.rows[0]!;
+  // Matured captures only. Same population as the rest of the bar, but not
+  // the `days` window: each capture is scored once, when its 7 days close.
+  const keptActions = await db.query<{ eligible: string; kept: string }>(
+    `${base}
+    SELECT count(*) AS eligible,
+      count(*) FILTER (WHERE EXISTS (
+        SELECT 1 FROM actions a
+        WHERE a.moment_id = m.id
+          AND a.status IS DISTINCT FROM 'rejected'
+          AND ${CONFIRMED}
+          AND coalesce(a.approved_at, a.created_at)
+              <= m.created_at + make_interval(days => $5::int)
+      )) AS kept
+    FROM context_moments m
+    JOIN pop ON pop.id = m.user_id, ref
+    WHERE m.created_at <= ref.now - make_interval(days => $5::int)`,
+    [...params.slice(0, 4), KEPT_ACTION_MATURITY_DAYS],
+  );
+
   const r = retention.rows[0]!;
+  const k = keptActions.rows[0]!;
   const num = (v: number | string | null): number | null => (v === null ? null : Number(v));
   return {
     window_days: days,
@@ -384,6 +484,8 @@ export async function collectAlphaBarInputs(
     capture_to_action_p75_seconds: num(l.p75),
     week4_eligible_users: Number(r.eligible),
     week4_retained_users: Number(r.retained),
+    kept_action_eligible_captures: Number(k.eligible),
+    kept_action_captures: Number(k.kept),
     captures_with_intent: Number(c.with_intent),
     captures_with_intent_actioned: Number(c.with_intent_actioned),
     captures_with_intent_linked: Number(c.with_intent_linked),

@@ -173,6 +173,14 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
   salvo `--include-synthetic`. Solo cuentas y ratios, sin contenido. Código:
   `services/api/src/ops/alpha-bar.ts`. Tests: `services/api/src/ops/alpha-bar.test.ts`,
   `services/api/test/integration/alpha-bar.test.ts`.
+- **Acciones conservadas (tesis 1, MVP_SCOPE §1 y línea de muerte §9):** `alpha_bar.kept_actions`
+  es la fracción de capturas con al menos 7 días de antigüedad que produjeron una acción
+  confirmada dentro de esos 7 días y no rechazada. Objetivo `> 0.6` (`pass`); por debajo de
+  `0.4` la señal es `kill`; en medio, `watch`. Con menos de 5 capturas maduras,
+  `insufficient_data`. No depende de la ventana `--days` y **no entra en `verdict`** (ese
+  sigue siendo las cinco barras del ROADMAP). No hay API para borrar una tarea: una tarea
+  Tier-0 que el usuario deja de mirar cuenta como conservada; borrar la captura la saca de
+  la cohorte. Solo cuentas y ratios.
 
 ### 14. Operación: health, readiness, estado, preflight, smoke, mantenimiento, heartbeat
 - **Archivos:** `services/api/src/app.ts` (`/healthz`, `/readyz`), `routes-ops.ts` (`/v1/ops/status`),
