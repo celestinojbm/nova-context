@@ -128,6 +128,24 @@ describe("evaluateCostPerUser", () => {
     );
   });
 
+  it("does not round a sub-micro-dollar unit price to zero before multiplying", () => {
+    // text-embedding-3-small is $0.02 per 1M tokens: a ~20-token embedding
+    // costs $0.0000004. Rounding the unit price first billed 1000 of them as $0.
+    const tiny = evaluateCostPerUser([empty("u1", { embedding_rows: 1000 })], {
+      days: 14,
+      prices: { embedding_usd: 0.0000004 },
+    });
+    expect(tiny.components.embeddings.usd).toBe(0.0004);
+    expect(tiny.total_usd).toBe(0.0004);
+
+    // 1.5 micro-dollars rounded up to 2 overbilled by a third.
+    const half = evaluateCostPerUser([empty("u1", { asr_calls: 1000 })], {
+      days: 14,
+      prices: { asr_per_call_usd: 0.0000015 },
+    });
+    expect(half.components.asr.usd).toBe(0.0015);
+  });
+
   it("limits the top list and breaks ties by user id", () => {
     const report = evaluateCostPerUser(
       [empty("b", { asr_calls: 1 }), empty("a", { asr_calls: 1 }), empty("c", { asr_calls: 3 })],

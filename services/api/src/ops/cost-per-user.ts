@@ -250,17 +250,18 @@ interface PricedUser {
 }
 
 function priceOne(usage: UserCostUsage, prices: CostUnitPrices, days: number): PricedUser {
-  const asr = usage.asr_calls * micro(prices.asr_per_call_usd);
-  const llm = usage.llm_calls * micro(prices.llm_enrichment_usd);
-  const embeddings = usage.embedding_rows * micro(prices.embedding_usd);
-  const overhead = usage.instant_captures * micro(prices.overhead_per_capture_usd);
-  const bundle = Math.round(
-    (usage.live_duration_ms / SESSION_MS) * micro(prices.live_session_per_30min_usd),
-  );
-  const qa = usage.live_qa_calls * micro(prices.live_qa_per_call_usd);
+  // Multiply in USD and round each line once. Rounding the unit price to
+  // micro-dollars first turned a real sub-micro rate (an embedding at
+  // $0.02/1M tokens) into $0, and 1.5 micro into 2.
+  const asr = micro(usage.asr_calls * prices.asr_per_call_usd);
+  const llm = micro(usage.llm_calls * prices.llm_enrichment_usd);
+  const embeddings = micro(usage.embedding_rows * prices.embedding_usd);
+  const overhead = micro(usage.instant_captures * prices.overhead_per_capture_usd);
+  const bundle = micro((usage.live_duration_ms / SESSION_MS) * prices.live_session_per_30min_usd);
+  const qa = micro(usage.live_qa_calls * prices.live_qa_per_call_usd);
   const live = Math.max(bundle, qa);
-  const storage = Math.round(
-    (usage.media_bytes / BYTES_PER_GB) * micro(prices.storage_usd_per_gb_month) * (days / 30),
+  const storage = micro(
+    (usage.media_bytes / BYTES_PER_GB) * prices.storage_usd_per_gb_month * (days / 30),
   );
   const micros: PricedMicros = { asr, llm_enrichment: llm, embeddings, overhead, live, storage };
   return {
