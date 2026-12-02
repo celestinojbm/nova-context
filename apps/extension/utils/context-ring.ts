@@ -9,6 +9,11 @@
  * segments with their own timestamps, a 30-minute hard stop, and a
  * promote() copy for "save this".
  *
+ * Clock. `now` must be monotonic within a session (performance.now-based,
+ * not Date.now). If it steps back, buckets newer than `now` are zeroized:
+ * the ring fails closed and loses context rather than keeping data it can
+ * no longer place in the window.
+ *
  * Window. Capacity is 60 slots, allocated once. A sample falls in bucket
  * `floor((at - startedAt) / 1000)` and is stored at `seq % 60`. The live
  * range is the 60 newest buckets. Overwrite of that slot is what deletes
@@ -159,12 +164,15 @@ export class ContextRing {
   private state: "buffering" | "purged" = "buffering";
   private purgeReason: PurgeReason | null = null;
   private endedAt: number | null = null;
+  /** Latest clock seen. Default end stamp for a purge that names no time. */
+  private lastNow: number;
 
   constructor(startedAt: number) {
     if (!Number.isFinite(startedAt)) {
       throw new TypeError("startedAt must be a finite number");
     }
     this.startedAt = startedAt;
+    this.lastNow = startedAt;
     this.slots = new Array<RingSlot | null>(CONTEXT_RING.capacity).fill(null);
   }
 
@@ -260,6 +268,7 @@ export class ContextRing {
     ) {
       return { accepted: false, reason: "invalid_span" };
     }
+    if (typeof segment.text !== "string") return { accepted: false, reason: "empty_transcript" };
     const text = segment.text.trim();
     if (!text) return { accepted: false, reason: "empty_transcript" };
     if (segment.endMs < this.startedAt) return { accepted: false, reason: "before_session" };
@@ -341,7 +350,7 @@ export class ContextRing {
       this.endedAt = capAt;
       return;
     }
-    const stamp = at ?? this.startedAt;
+    const stamp = at ?? this.lastNow;
     this.endedAt = Number.isFinite(stamp)
       ? Math.min(capAt, Math.max(this.startedAt, stamp))
       : this.startedAt;
@@ -355,6 +364,7 @@ export class ContextRing {
     assertFinite(now);
     if (this.state === "purged") return "purged";
     if (now < this.startedAt) return "before_session";
+    if (now > this.lastNow) this.lastNow = now;
     if (now >= this.startedAt + CONTEXT_RING.sessionMaxMs) {
       this.purge("session_cap");
       return "session_cap";

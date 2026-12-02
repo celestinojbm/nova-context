@@ -335,6 +335,11 @@ describe("transcript segments", () => {
       accepted: false,
       reason: "empty_transcript",
     });
+    // A malformed ASR event must be rejected, not crash the capture loop.
+    expect(ring.pushTranscript(seg(undefined as unknown as string, T0, T0), T0)).toEqual({
+      accepted: false,
+      reason: "empty_transcript",
+    });
     expect(ring.pushTranscript(seg("x", T0, T0, "nope" as "user"), T0)).toEqual({
       accepted: false,
       reason: "invalid_channel",
@@ -500,6 +505,15 @@ describe("purge", () => {
     expect(ring.status(T0 + 4_000).purgeReason).toBe("panic");
   });
 
+  it("without an explicit time, stamps the end at the latest clock seen", () => {
+    const ring = new ContextRing(T0);
+    ring.pushFrame(frame(T0 + 120_000, 1), T0 + 120_000);
+    ring.purge("panic");
+    const snap = ring.promote(T0 + 125_000);
+    expect(snap.purgeReason).toBe("panic");
+    expect(snap.durationMs).toBe(120_000);
+  });
+
   it.each([
     "session_end",
     "surface_close",
@@ -545,6 +559,14 @@ describe("clock", () => {
     expect(() => ring.promote(T0 - 1)).toThrow(RangeError);
     expect(() => ring.status(T0 - 1)).toThrow(RangeError);
     expect(ring.promote(T0).frames).toHaveLength(1);
+  });
+
+  it("fails closed when the clock steps back inside the session", () => {
+    const ring = new ContextRing(T0);
+    ring.pushFrame(frame(T0 + 10_000, 1), T0 + 10_000);
+    ring.advance(T0 + 9_000);
+    expect(ring.promote(T0 + 10_500).frames).toEqual([]);
+    expect(ring.status(T0 + 10_500).frameBytes).toBe(0);
   });
 
   it("rejects a non-finite clock without purging", () => {
