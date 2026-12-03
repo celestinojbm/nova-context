@@ -1,7 +1,12 @@
 import type { FastifyInstance } from "fastify";
 import type pg from "pg";
 import { z } from "zod";
-import { isSafeMediaRedactionState, type ContextMoment } from "@nova/schema";
+import {
+  isSafeMediaRedactionState,
+  type ContextMoment,
+  type EnrichmentVersion,
+  type EnrichmentVersionsResponse,
+} from "@nova/schema";
 import type { Analytics } from "./analytics.js";
 import { requireAuth } from "./auth/plugin.js";
 import { verifyPassword } from "./auth/passwords.js";
@@ -203,17 +208,31 @@ export function registerAccountRoutes(app: FastifyInstance, deps: AccountRouteDe
       [params.data.id, userId],
     );
     if (!moment.rows.length) return reply.code(404).send({ error: "not_found" });
-    const { rows } = await db.query(
-      `SELECT version, summary, enrichment, provider, model, created_at
-       FROM enrichment_versions WHERE moment_id = $1 AND user_id = $2
-       ORDER BY version DESC`,
+    // is_current: same summary AND same jsonb as the moment right now (what
+    // select copies over). Compared in SQL so jsonb key order cannot matter.
+    const { rows } = await db.query<
+      Omit<EnrichmentVersion, "created_at"> & { created_at: Date; is_current: boolean }
+    >(
+      `SELECT v.version, v.summary, v.enrichment, v.provider, v.model, v.created_at,
+              (v.summary IS NOT DISTINCT FROM m.summary
+               AND v.enrichment IS NOT DISTINCT FROM m.enrichment) AS is_current
+       FROM enrichment_versions v
+       JOIN context_moments m ON m.id = v.moment_id
+       WHERE v.moment_id = $1 AND v.user_id = $2
+       ORDER BY v.version DESC`,
       [params.data.id, userId],
     );
-    return {
+    const response: EnrichmentVersionsResponse = {
       moment_id: params.data.id,
       current: { summary: moment.rows[0].summary, enrichment: moment.rows[0].enrichment },
-      versions: rows,
+      // Newest first, so the first match is the highest identical version.
+      current_version: rows.find((r) => r.is_current)?.version ?? null,
+      versions: rows.map(({ is_current: _ignored, created_at, ...v }) => ({
+        ...v,
+        created_at: created_at.toISOString(),
+      })),
     };
+    return response;
   });
 
   /** M10: point the moment's CURRENT enrichment at a recorded version.

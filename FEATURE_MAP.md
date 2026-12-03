@@ -156,7 +156,8 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
   una fila por captura con `search_hits` y `best_rank`. Los listados sin texto no cuentan (es
   navegar, no recordar). Sin texto de la consulta ni contenido; respeta `NOVA_ANALYTICS=off`;
   sale en el export de cuenta y se borra con la captura y con la cuenta. "Devuelta" no es
-  "usada": la web no tiene vista de abrir una captura. Test:
+  "usada": la web ya tiene vista de detalle (`/moments/[id]`, §17), pero abrirla aún no se
+  registra. Test:
   `services/api/test/integration/moment-retrievals.test.ts`.
 - **Archivos:** `services/api/src/routes-feedback.ts`, `routes-m4.ts` (`/v1/events`, `/v1/audit`),
   `services/api/src/analytics.ts`, `packages/schema/src/feedback.ts`, web `apps/web/app/audit/`.
@@ -199,8 +200,15 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
 ### 17. Web (cliente de referencia)
 - **Archivos:** `apps/web/app/` (inicio con filtro y vínculo de proyecto, proyectos con alta,
   tareas, aprobaciones, auditoría, ajustes, estado, export, login).
-- **Tests:** sin tests propios de la UI; el contrato que usa está en `moment-link-filter.test.ts`
-  y `project-write.test.ts`. El resto, `pnpm build`/`pnpm typecheck`.
+- **Detalle de una captura:** `apps/web/app/moments/[id]/page.tsx` (enlazada desde el inicio y
+  desde cada proyecto): captura completa, texto de la página, intención, enriquecimiento y su
+  historial de versiones (M10) con "Use this version", más vincular y borrar. El historial
+  (`GET /v1/context/moments/:id/enrichment/versions`) devuelve `current_version`: la versión más
+  alta cuyo resumen y jsonb coinciden con los actuales (null si ninguna); contrato
+  `enrichmentVersionsResponseSchema` en `packages/schema/src/enrichment.ts`.
+- **Tests:** sin tests propios de la UI; el contrato que usa está en `moment-link-filter.test.ts`,
+  `project-write.test.ts`, `packages/schema/src/enrichment-versions.test.ts` y
+  `services/api/test/integration/enrichment-history.test.ts`. El resto, `pnpm build`/`pnpm typecheck`.
 - **Verificar:** `pnpm --filter @nova/web dev` → abrir `http://localhost:3000`.
 
 ## Mantener este mapa

@@ -39,7 +39,7 @@ export default async function ProjectDetailPage({
       {moments.map((m) => (
         <div className="task-row" key={m.id}>
           <span className="task-title">
-            {m.source_meta.title ?? "Untitled capture"}
+            <a href={`/moments/${m.id}`}>{m.source_meta.title ?? "Untitled capture"}</a>
             {m.intent_parsed && (
               <span className="badge">
                 {m.intent_parsed.action_type.replace(/_/g, " ")}

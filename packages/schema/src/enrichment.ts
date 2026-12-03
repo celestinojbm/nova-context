@@ -58,3 +58,48 @@ export const enrichmentDraftSchema = z.object({
   model: z.string().nullable(),
 });
 export type EnrichmentDraft = z.infer<typeof enrichmentDraftSchema>;
+
+/**
+ * M10 enrichment history as served by
+ * GET /v1/context/moments/:id/enrichment/versions — the contract the web
+ * moment-detail page reads.
+ *
+ * `enrichment` is the stored jsonb verbatim: rows written before a field was
+ * added to `enrichmentResultSchema` must still list, so it is not re-validated.
+ *
+ * `current_version` is the highest recorded version whose summary AND
+ * enrichment equal the moment's current ones (null when none does: a moment
+ * enriched before versioning existed, or never enriched). Identical content
+ * in two versions is indistinguishable, so the higher one is reported.
+ */
+export const enrichmentVersionSchema = z.object({
+  version: z.number().int().min(1),
+  summary: z.string().nullable(),
+  enrichment: z.unknown(),
+  provider: z.string().nullable(),
+  model: z.string().nullable(),
+  created_at: z.string(),
+});
+export type EnrichmentVersion = z.infer<typeof enrichmentVersionSchema>;
+
+export const enrichmentVersionsResponseSchema = z
+  .object({
+    moment_id: z.string().uuid(),
+    current: z.object({ summary: z.string().nullable(), enrichment: z.unknown() }),
+    current_version: z.number().int().min(1).nullable(),
+    /** Newest first. */
+    versions: z.array(enrichmentVersionSchema),
+  })
+  .superRefine((res, ctx) => {
+    if (
+      res.current_version !== null &&
+      !res.versions.some((v) => v.version === res.current_version)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["current_version"],
+        message: "current_version must name a listed version",
+      });
+    }
+  });
+export type EnrichmentVersionsResponse = z.infer<typeof enrichmentVersionsResponseSchema>;
