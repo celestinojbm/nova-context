@@ -24,10 +24,23 @@
  * 60s old is ever returned. That is the ring in CONTEXT_BUFFER.md, not a
  * 61st slot.
  *
+ * Same second. Several frames in one bucket collapse to the one with the
+ * newest `capturedAt`, not the one that arrived last: async encoders can
+ * deliver out of order, and an older frame that lands late is rejected as
+ * `stale_frame`. On a tie the later arrival replaces the earlier one.
+ *
+ * Memory. The ring is bounded by construction, not by caller discipline:
+ * at most 60 frames of `maxFrameBytes` each (60 MiB, the Android budget in
+ * CONTEXT_BUFFER.md §8) plus 60 × `maxSegmentsPerSlot` segments of at most
+ * `maxSegmentChars` each. Oversized input is rejected, never truncated, so
+ * nothing half-written ends up in a promotion.
+ *
  * Session. Writes are accepted on [startedAt, startedAt + 30min). At the
  * cap the ring purges and stays purged; a new session is a new instance.
  * promote() copies whatever is still inside the window and does not clear
- * it. purge() zeroizes owned frame bytes and is idempotent.
+ * it. purge() zeroizes owned frame bytes and is idempotent. The recorded
+ * duration is when the purge happened, whatever its reason, clamped to the
+ * cap.
  */
 
 export const CONTEXT_RING = {
@@ -35,6 +48,12 @@ export const CONTEXT_RING = {
   frameIntervalMs: 1_000,
   capacity: 60,
   sessionMaxMs: 30 * 60 * 1000,
+  /** Per frame. 60 slots × 1 MiB = 60 MiB worst case for frame bytes. */
+  maxFrameBytes: 1024 * 1024,
+  /** Per one-second bucket. A 33rd segment in the same second is refused. */
+  maxSegmentsPerSlot: 32,
+  /** Per segment, after trimming, in UTF-16 code units (String#length). */
+  maxSegmentChars: 2_000,
 } as const;
 
 export type TranscriptChannel = "user" | "media";
@@ -76,7 +95,10 @@ export type RingRejectReason =
   | "before_session"
   | "outside_window"
   | "empty_frame"
+  | "frame_too_large"
+  | "stale_frame"
   | "empty_transcript"
+  | "transcript_overflow"
   | "invalid_channel"
   | "invalid_span";
 
@@ -237,11 +259,19 @@ export class ContextRing {
     if (!(input.bytes instanceof Uint8Array) || input.bytes.byteLength === 0) {
       return { accepted: false, reason: "empty_frame" };
     }
+    // Checked before the defensive copy, so an oversized frame is never duplicated.
+    if (input.bytes.byteLength > CONTEXT_RING.maxFrameBytes) {
+      return { accepted: false, reason: "frame_too_large" };
+    }
     if (!Number.isFinite(input.capturedAt) || input.capturedAt < this.startedAt) {
       return { accepted: false, reason: "before_session" };
     }
     if (input.capturedAt > now) return { accepted: false, reason: "outside_window" };
     const seq = this.bucketSeq(input.capturedAt);
+    const sameSecond = this.liveSlot(seq);
+    if (sameSecond?.frame && sameSecond.frameCapturedAt > input.capturedAt) {
+      return { accepted: false, reason: "stale_frame" };
+    }
     const bytes = new Uint8Array(input.bytes);
     const isKeyframe = input.isKeyframe === true;
     const meta = copyMeta(input.meta);
@@ -271,6 +301,9 @@ export class ContextRing {
     if (typeof segment.text !== "string") return { accepted: false, reason: "empty_transcript" };
     const text = segment.text.trim();
     if (!text) return { accepted: false, reason: "empty_transcript" };
+    if (text.length > CONTEXT_RING.maxSegmentChars) {
+      return { accepted: false, reason: "transcript_overflow" };
+    }
     if (segment.endMs < this.startedAt) return { accepted: false, reason: "before_session" };
     if (segment.endMs > now) return { accepted: false, reason: "outside_window" };
     const stored: TranscriptSegment = {
@@ -279,7 +312,12 @@ export class ContextRing {
       endMs: segment.endMs,
       channel: segment.channel,
     };
-    const placed = this.writeSlot(this.bucketSeq(segment.endMs), now, (slot) => {
+    const seq = this.bucketSeq(segment.endMs);
+    const sameSecond = this.liveSlot(seq);
+    if (sameSecond && sameSecond.transcript.length >= CONTEXT_RING.maxSegmentsPerSlot) {
+      return { accepted: false, reason: "transcript_overflow" };
+    }
+    const placed = this.writeSlot(seq, now, (slot) => {
       slot.transcript.push(stored);
     });
     return placed ? { accepted: false, reason: placed } : { accepted: true };
@@ -345,11 +383,10 @@ export class ContextRing {
     for (let i = 0; i < this.slots.length; i++) this.zeroizeIndex(i);
     this.state = "purged";
     this.purgeReason = reason;
+    // Every reason, session_cap included, ends the session when the purge
+    // happens. A manual session_cap at minute 5 lasted 5 minutes, not 30.
+    // The automatic cap in open() already moved lastNow to >= capAt.
     const capAt = this.startedAt + CONTEXT_RING.sessionMaxMs;
-    if (reason === "session_cap") {
-      this.endedAt = capAt;
-      return;
-    }
     const stamp = at ?? this.lastNow;
     this.endedAt = Number.isFinite(stamp)
       ? Math.min(capAt, Math.max(this.startedAt, stamp))
@@ -371,6 +408,12 @@ export class ContextRing {
     }
     this.evict(now);
     return null;
+  }
+
+  /** The slot holding bucket `seq`, if that exact bucket is stored. */
+  private liveSlot(seq: number): RingSlot | null {
+    const slot = this.slots[seq % CONTEXT_RING.capacity];
+    return slot && slot.seq === seq ? slot : null;
   }
 
   private bucketSeq(at: number): number {

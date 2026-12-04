@@ -536,6 +536,167 @@ describe("purge", () => {
   });
 });
 
+describe("memory bounds", () => {
+  const MAX_FRAME = CONTEXT_RING.maxFrameBytes;
+  const MAX_SEGS = CONTEXT_RING.maxSegmentsPerSlot;
+  const MAX_CHARS = CONTEXT_RING.maxSegmentChars;
+
+  it("declares the budget: 1 MiB per frame, 32 segments per second, 2000 chars per segment", () => {
+    expect(MAX_FRAME).toBe(1024 * 1024);
+    expect(MAX_SEGS).toBe(32);
+    expect(MAX_CHARS).toBe(2_000);
+    // Frame bytes alone can never pass 60 MiB (CONTEXT_BUFFER.md §8, Android).
+    expect(CONTEXT_RING.capacity * MAX_FRAME).toBe(60 * 1024 * 1024);
+  });
+
+  it("accepts a frame of exactly maxFrameBytes and refuses one byte more without touching the slot", () => {
+    const ring = new ContextRing(T0);
+    expect(ring.pushFrame({ capturedAt: T0 + 100, bytes: bytes(1, MAX_FRAME) }, T0 + 100)).toEqual({
+      accepted: true,
+    });
+    expect(
+      ring.pushFrame({ capturedAt: T0 + 900, bytes: bytes(2, MAX_FRAME + 1) }, T0 + 900),
+    ).toEqual({ accepted: false, reason: "frame_too_large" });
+    const snap = ring.promote(T0 + 900);
+    expect(snap.frames).toHaveLength(1);
+    expect(snap.frames[0]!.bytes[0]).toBe(1);
+    expect(ring.status(T0 + 900).frameBytes).toBe(MAX_FRAME);
+  });
+
+  it("holds at most 60 MiB of frame bytes after minutes of max-size frames", () => {
+    const ring = new ContextRing(T0);
+    const big = new Uint8Array(MAX_FRAME);
+    for (let s = 0; s < 90; s++) {
+      const at = T0 + s * 1_000;
+      big[0] = s & 255;
+      expect(ring.pushFrame({ capturedAt: at, bytes: big }, at).accepted).toBe(true);
+      expect(ring.status(at).frameBytes).toBeLessThanOrEqual(60 * MAX_FRAME);
+    }
+    const st = ring.status(T0 + 89_000);
+    expect(st.frameCount).toBe(60);
+    expect(st.frameBytes).toBe(60 * MAX_FRAME);
+  });
+
+  it("caps transcript at 32 segments per second; other seconds still accept", () => {
+    const ring = new ContextRing(T0);
+    const now = T0 + 999;
+    for (let i = 0; i < MAX_SEGS; i++) {
+      expect(ring.pushTranscript(seg(`s${i}`, T0, T0 + 500), now)).toEqual({ accepted: true });
+    }
+    // The review repro pushed 100k segments into one second; all past 32 must bounce.
+    for (let i = 0; i < 1_000; i++) {
+      expect(ring.pushTranscript(seg(`x${i}`, T0, T0 + 500), now)).toEqual({
+        accepted: false,
+        reason: "transcript_overflow",
+      });
+    }
+    expect(ring.status(now).transcriptCount).toBe(MAX_SEGS);
+    expect(ring.pushTranscript(seg("next second", T0 + 1_000, T0 + 1_200), T0 + 1_200)).toEqual({
+      accepted: true,
+    });
+    const snap = ring.promote(T0 + 1_200);
+    expect(snap.transcript).toHaveLength(MAX_SEGS + 1);
+    expect(snap.transcript.some((t) => t.text.startsWith("x"))).toBe(false);
+  });
+
+  it("refuses a segment longer than maxSegmentChars after trimming, never truncates", () => {
+    const ring = new ContextRing(T0);
+    const exact = "a".repeat(MAX_CHARS);
+    expect(ring.pushTranscript(seg(`  ${exact}  `, T0, T0 + 10), T0 + 10)).toEqual({
+      accepted: true,
+    });
+    expect(ring.pushTranscript(seg(`${exact}b`, T0, T0 + 20), T0 + 20)).toEqual({
+      accepted: false,
+      reason: "transcript_overflow",
+    });
+    const snap = ring.promote(T0 + 20);
+    expect(snap.transcript.map((t) => t.text)).toEqual([exact]);
+  });
+
+  it("a frame overflow does not cost the second its transcript", () => {
+    const ring = new ContextRing(T0);
+    ring.pushTranscript(seg("kept", T0, T0 + 300, "user"), T0 + 300);
+    expect(
+      ring.pushFrame({ capturedAt: T0 + 400, bytes: bytes(9, MAX_FRAME + 1) }, T0 + 400).accepted,
+    ).toBe(false);
+    const snap = ring.promote(T0 + 400);
+    expect(snap.frames).toEqual([]);
+    expect(snap.transcript.map((t) => t.text)).toEqual(["kept"]);
+  });
+});
+
+describe("out-of-order frames", () => {
+  it("keeps the newest capture of a second when an older one arrives late", () => {
+    const ring = new ContextRing(T0);
+    expect(ring.pushFrame(frame(T0 + 900, 9), T0 + 950)).toEqual({ accepted: true });
+    expect(ring.pushFrame(frame(T0 + 100, 1), T0 + 980)).toEqual({
+      accepted: false,
+      reason: "stale_frame",
+    });
+    const snap = ring.promote(T0 + 990);
+    expect(snap.frames).toHaveLength(1);
+    expect(snap.frames[0]!.bytes[0]).toBe(9);
+    expect(snap.frames[0]!.capturedAt).toBe(T0 + 900);
+  });
+
+  it("a stale frame neither zeroizes the stored bytes nor drops the second's transcript", () => {
+    const ring = new ContextRing(T0);
+    ring.pushTranscript(seg("heard", T0, T0 + 200), T0 + 200);
+    ring.pushFrame(frame(T0 + 800, 8), T0 + 800);
+    const before = ring.promote(T0 + 800);
+    ring.pushFrame(frame(T0 + 300, 3), T0 + 850);
+    const after = ring.promote(T0 + 850);
+    expect(after.frames).toEqual(before.frames);
+    expect(after.transcript.map((t) => t.text)).toEqual(["heard"]);
+  });
+
+  it("on an exact capturedAt tie the later arrival replaces the earlier one", () => {
+    const ring = new ContextRing(T0);
+    ring.pushFrame(frame(T0 + 500, 1), T0 + 500);
+    expect(ring.pushFrame(frame(T0 + 500, 2), T0 + 600)).toEqual({ accepted: true });
+    expect(ring.promote(T0 + 600).frames.map((f) => f.bytes[0])).toEqual([2]);
+  });
+
+  it("a late frame for an earlier, still-live second is accepted into that second", () => {
+    const ring = new ContextRing(T0);
+    ring.pushFrame(frame(T0 + 5_000, 5), T0 + 5_000);
+    expect(ring.pushFrame(frame(T0 + 4_200, 4), T0 + 5_100)).toEqual({ accepted: true });
+    expect(ring.promote(T0 + 5_100).frames.map((f) => f.capturedAt)).toEqual([
+      T0 + 4_200,
+      T0 + 5_000,
+    ]);
+  });
+});
+
+describe("session duration on purge", () => {
+  it("a manual session_cap at minute 5 reports 5 minutes, not 30", () => {
+    const ring = new ContextRing(T0);
+    ring.pushFrame(frame(T0 + 1_000, 1), T0 + 1_000);
+    ring.purge("session_cap", T0 + 5 * 60_000);
+    const snap = ring.promote(T0 + 6 * 60_000);
+    expect(snap.purgeReason).toBe("session_cap");
+    expect(snap.durationMs).toBe(5 * 60_000);
+    expect(snap.frames).toEqual([]);
+    expect(ring.pushFrame(frame(T0 + 6 * 60_000, 2), T0 + 6 * 60_000)).toEqual({
+      accepted: false,
+      reason: "purged",
+    });
+  });
+
+  it("a manual session_cap without a time uses the latest clock seen", () => {
+    const ring = new ContextRing(T0);
+    ring.pushFrame(frame(T0 + 42_000, 1), T0 + 42_000);
+    ring.purge("session_cap");
+    expect(ring.promote(T0 + 50_000).durationMs).toBe(42_000);
+  });
+
+  it("a session_cap stamped past the cap still clamps to 30 minutes", () => {
+    const ring = new ContextRing(T0);
+    ring.purge("session_cap", T0 + CAP + 10 * 60_000);
+    expect(ring.promote(T0 + CAP + 10 * 60_000).durationMs).toBe(CAP);
+  });
+});
+
 describe("clock", () => {
   it("uses only the timestamp the caller passes", () => {
     vi.spyOn(Date, "now").mockReturnValue(0);
