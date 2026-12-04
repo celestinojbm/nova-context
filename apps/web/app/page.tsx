@@ -155,7 +155,7 @@ export default async function TimelinePage({
                 ) : null}
                 <div className="moment-body">
                   <p className="moment-title">
-                    {title}
+                    <a href={`/moments/${m.id}`}>{title}</a>
                     {m.intent_parsed && (
                       <span className="badge">
                         {m.intent_parsed.action_type.replace(/_/g, " ")}

@@ -510,3 +510,21 @@ h3 { margin: 26px 0 10px; }
     overflow-wrap: anywhere;
   }
 }
+
+/* Moment detail (/moments/[id]) */
+.moment-title a { color: inherit; text-decoration: none; }
+.moment-title a:hover { text-decoration: underline; }
+.moment-detail-shot {
+  display: block;
+  max-width: 100%;
+  margin: 12px 0;
+  border: 1px solid #8884;
+  border-radius: 6px;
+}
+.moment-text pre {
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 420px;
+  overflow: auto;
+  font-size: 0.85em;
+}
