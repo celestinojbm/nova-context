@@ -124,21 +124,20 @@ function frameDataUrl(frame: PromotedFrame): string | null {
   return url.length <= PROMOTION_LIMITS.screenshotDataUrlChars ? url : null;
 }
 
-/** The newest keyframe in the slice, else the newest frame. */
-function pickFrame(frames: PromotedFrame[]): PromotedFrame | null {
-  let best: PromotedFrame | null = null;
-  for (const f of frames) {
-    if (!best) {
-      best = f;
-      continue;
-    }
-    if (f.isKeyframe !== best.isKeyframe) {
-      if (f.isKeyframe) best = f;
-      continue;
-    }
-    if (f.capturedAt >= best.capturedAt) best = f;
+/**
+ * The newest keyframe in the slice that is a storable image, else the
+ * newest storable frame. A keyframe whose bytes are not an image does not
+ * hide a usable frame behind it.
+ */
+function pickScreenshot(frames: PromotedFrame[]): string | null {
+  const ranked = [...frames].sort(
+    (a, b) => Number(b.isKeyframe) - Number(a.isKeyframe) || b.capturedAt - a.capturedAt,
+  );
+  for (const f of ranked) {
+    const url = frameDataUrl(f);
+    if (url) return url;
   }
-  return best;
+  return null;
 }
 
 function safeUrl(raw: string | undefined): string | undefined {
@@ -193,8 +192,7 @@ export function promoteSlice(input: PromotionInput): PromotionResult {
     return { ok: false, reason: "empty_slice" };
   }
 
-  const chosen = pickFrame(frames);
-  const screenshot = chosen ? frameDataUrl(chosen) : null;
+  const screenshot = pickScreenshot(frames);
   // Page metadata comes from the newest frame that has it.
   const metaFrame = [...frames].reverse().find((f) => f.meta.url || f.meta.title);
   const title = metaFrame?.meta.title?.slice(0, PROMOTION_LIMITS.titleChars) || DEFAULT_TITLE;
@@ -204,6 +202,11 @@ export function promoteSlice(input: PromotionInput): PromotionResult {
   const extracted = [metaFrame?.meta.title, body].filter(Boolean).join("\n");
   if (extracted.length > PROMOTION_LIMITS.extractedTextChars) {
     return { ok: false, reason: "text_too_large" };
+  }
+  // Frames whose bytes are not an image and carry no page metadata leave
+  // nothing to store: refuse rather than save an empty moment.
+  if (!screenshot && !extracted && !url) {
+    return { ok: false, reason: "empty_slice" };
   }
   const note = input.note?.trim() ?? "";
   if (note.length > PROMOTION_LIMITS.intentTextChars) {
@@ -219,7 +222,7 @@ export function promoteSlice(input: PromotionInput): PromotionResult {
     source_meta: {
       title,
       ...(url ? { url } : {}),
-      app: metaFrame?.meta.app ?? chosen?.meta.app ?? "browser",
+      app: metaFrame?.meta.app ?? frames[frames.length - 1]?.meta.app ?? "browser",
     },
     payload: {
       ...(screenshot ? { screenshot_data_url: screenshot } : {}),

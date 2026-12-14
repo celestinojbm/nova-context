@@ -248,6 +248,23 @@ describe("frame choice and image type", () => {
     expect(Array.from(decode(res.request.payload!.screenshot_data_url!))).toEqual(Array.from(JPEG(2)));
   });
 
+  it("falls back to a storable frame when the keyframe is not an image", () => {
+    const ring = new ContextRing(S0);
+    ring.pushFrame({ capturedAt: S0 + 1_000, bytes: JPEG(1) }, S0 + 1_000);
+    ring.pushFrame({ capturedAt: S0 + 2_000, bytes: new Uint8Array([7, 7, 7]), isKeyframe: true }, S0 + 2_000);
+    const res = promoteSlice({ promoted: ring.promote(S0 + 3_000), confirmed: true, sessionStartedAtWallMs: WALL0 });
+    if (!res.ok) throw new Error(res.reason);
+    expect(Array.from(decode(res.request.payload!.screenshot_data_url!))).toEqual(Array.from(JPEG(1)));
+    expect(res.kept).toEqual({ frames: 2, transcriptSegments: 0, screenshot: true });
+  });
+
+  it("refuses a slice whose only frames are not images and carry no page metadata", () => {
+    const ring = new ContextRing(S0);
+    ring.pushFrame({ capturedAt: S0 + 500, bytes: new Uint8Array([7, 7, 7]) }, S0 + 500);
+    const res = promoteSlice({ promoted: ring.promote(S0 + 1_000), confirmed: true, sessionStartedAtWallMs: WALL0 });
+    expect(res).toEqual({ ok: false, reason: "empty_slice" });
+  });
+
   it("sniffs JPEG, PNG and WebP; anything else is not an image", () => {
     expect(sniffImageMime(JPEG(0))).toBe("image/jpeg");
     expect(sniffImageMime(PNG())).toBe("image/png");
