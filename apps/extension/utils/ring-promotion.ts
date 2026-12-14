@@ -1,0 +1,251 @@
+import {
+  createContextMomentRequestSchema,
+  LIVE_LIMITS,
+  type CreateContextMomentRequest,
+  type LiveQaExchange,
+} from "@nova/schema";
+import type { PromotedContext, PromotedFrame, TranscriptSegment } from "./context-ring.js";
+
+/**
+ * The promotion boundary for the Live Context ring (docs/CONTEXT_BUFFER.md
+ * §5): the one function that turns a user-confirmed slice of the ring into
+ * a Context Moment request. Everything not promoted here stays in the ring
+ * and dies with it.
+ *
+ * Pure, like the ring. No chrome.*, no fetch, no clock: the caller passes
+ * the ring's promote() copy, the slice the user picked, and the wall-clock
+ * time the session started (the ring runs on a monotonic session clock,
+ * the API stores ISO datetimes). Nothing imports it yet; utils/live.ts keeps
+ * building its save request from LiveBuffer.
+ *
+ * Fail closed. A purged ring, a slice outside the promoted window, an empty
+ * slice, a request without explicit confirmation, or a slice whose text does
+ * not fit the API limits is refused with a reason — never truncated, never
+ * sent half-built. The frame becomes the moment's screenshot only if its
+ * bytes are a JPEG, PNG or WebP; anything else is left out rather than
+ * labelled with a type it does not have.
+ *
+ * Schema. No schema change: the transcript travels as `extracted_text`
+ * (one line per segment, channel-tagged) and the session metadata as
+ * `payload.live_session`, which the API already accepts for live moments.
+ */
+
+export interface PromotionSlice {
+  /** Session-clock ms, inclusive. */
+  fromMs: number;
+  /** Session-clock ms, inclusive. */
+  toMs: number;
+}
+
+export interface PromotionInput {
+  promoted: PromotedContext;
+  /** Must be literally `true`: the user said "save this". */
+  confirmed: boolean;
+  /** Wall-clock epoch ms matching `promoted.sessionStartedAt`. */
+  sessionStartedAtWallMs: number;
+  /** Defaults to the whole promoted window. */
+  slice?: PromotionSlice;
+  note?: string;
+  projectId?: string | null;
+  qa?: LiveQaExchange[];
+}
+
+export type PromotionRejectReason =
+  | "not_confirmed"
+  | "purged"
+  | "invalid_slice"
+  | "slice_outside_window"
+  | "empty_slice"
+  | "text_too_large"
+  | "schema_rejected";
+
+export type PromotionResult =
+  | {
+      ok: true;
+      request: CreateContextMomentRequest;
+      /** What was kept, for the confirmation UI. */
+      kept: { frames: number; transcriptSegments: number; screenshot: boolean };
+    }
+  | { ok: false; reason: PromotionRejectReason };
+
+/** API caps (packages/schema context-moment.ts), restated for the checks. */
+export const PROMOTION_LIMITS = {
+  extractedTextChars: 200_000,
+  intentTextChars: 10_000,
+  titleChars: 1_024,
+  urlChars: 4_096,
+  screenshotDataUrlChars: 1_500_000,
+} as const;
+
+const DEFAULT_INTENT = "Save this live moment";
+const DEFAULT_TITLE = "Live session moment";
+
+type ImageMime = "image/jpeg" | "image/png" | "image/webp";
+
+/** Magic-byte sniff. The ring stores raw bytes and does not know the type. */
+export function sniffImageMime(bytes: Uint8Array): ImageMime | null {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return "image/jpeg";
+  }
+  const png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  if (bytes.length >= png.length && png.every((b, i) => bytes[i] === b)) {
+    return "image/png";
+  }
+  // RIFF....WEBP
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return "image/webp";
+  }
+  return null;
+}
+
+function toBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function frameDataUrl(frame: PromotedFrame): string | null {
+  const mime = sniffImageMime(frame.bytes);
+  if (!mime) return null;
+  const url = `data:${mime};base64,${toBase64(frame.bytes)}`;
+  return url.length <= PROMOTION_LIMITS.screenshotDataUrlChars ? url : null;
+}
+
+/** The newest keyframe in the slice, else the newest frame. */
+function pickFrame(frames: PromotedFrame[]): PromotedFrame | null {
+  let best: PromotedFrame | null = null;
+  for (const f of frames) {
+    if (!best) {
+      best = f;
+      continue;
+    }
+    if (f.isKeyframe !== best.isKeyframe) {
+      if (f.isKeyframe) best = f;
+      continue;
+    }
+    if (f.capturedAt >= best.capturedAt) best = f;
+  }
+  return best;
+}
+
+function safeUrl(raw: string | undefined): string | undefined {
+  if (!raw || raw.length > PROMOTION_LIMITS.urlChars) return undefined;
+  try {
+    new URL(raw);
+    return raw;
+  } catch {
+    return undefined;
+  }
+}
+
+function transcriptText(segments: TranscriptSegment[]): string {
+  return segments.map((s) => `[${s.channel}] ${s.text}`).join("\n");
+}
+
+function isFiniteNumber(n: unknown): n is number {
+  return typeof n === "number" && Number.isFinite(n);
+}
+
+/**
+ * Build the Context Moment request for a confirmed slice. The only path
+ * from the ring to storage; it returns data and sends nothing.
+ */
+export function promoteSlice(input: PromotionInput): PromotionResult {
+  const { promoted } = input;
+  if (input.confirmed !== true) return { ok: false, reason: "not_confirmed" };
+  if (promoted.purged) return { ok: false, reason: "purged" };
+  if (!isFiniteNumber(input.sessionStartedAtWallMs)) {
+    throw new TypeError("sessionStartedAtWallMs must be a finite number");
+  }
+
+  // Same bound as the ring: younger than the window, never in the future.
+  const windowStart = promoted.promotedAt - promoted.windowMs;
+  const slice = input.slice;
+  if (slice) {
+    if (!isFiniteNumber(slice.fromMs) || !isFiniteNumber(slice.toMs) || slice.fromMs > slice.toMs) {
+      return { ok: false, reason: "invalid_slice" };
+    }
+    if (slice.fromMs <= windowStart || slice.toMs > promoted.promotedAt) {
+      return { ok: false, reason: "slice_outside_window" };
+    }
+  }
+
+  const inSlice = (t: number) =>
+    slice
+      ? t >= slice.fromMs && t <= slice.toMs
+      : t > windowStart && t <= promoted.promotedAt;
+  const frames = promoted.frames.filter((f) => inSlice(f.capturedAt));
+  const transcript = promoted.transcript.filter((s) => inSlice(s.endMs));
+  if (frames.length === 0 && transcript.length === 0) {
+    return { ok: false, reason: "empty_slice" };
+  }
+
+  const chosen = pickFrame(frames);
+  const screenshot = chosen ? frameDataUrl(chosen) : null;
+  // Page metadata comes from the newest frame that has it.
+  const metaFrame = [...frames].reverse().find((f) => f.meta.url || f.meta.title);
+  const title = metaFrame?.meta.title?.slice(0, PROMOTION_LIMITS.titleChars) || DEFAULT_TITLE;
+  const url = safeUrl(metaFrame?.meta.url);
+
+  const body = transcriptText(transcript);
+  const extracted = [metaFrame?.meta.title, body].filter(Boolean).join("\n");
+  if (extracted.length > PROMOTION_LIMITS.extractedTextChars) {
+    return { ok: false, reason: "text_too_large" };
+  }
+  const note = input.note?.trim() ?? "";
+  if (note.length > PROMOTION_LIMITS.intentTextChars) {
+    return { ok: false, reason: "text_too_large" };
+  }
+
+  const wall = (sessionMs: number) =>
+    new Date(input.sessionStartedAtWallMs + (sessionMs - promoted.sessionStartedAt)).toISOString();
+  const qa = (input.qa ?? []).slice(-LIVE_LIMITS.maxQaExchanges);
+
+  const request: CreateContextMomentRequest = {
+    source_mode: "live_context",
+    source_meta: {
+      title,
+      ...(url ? { url } : {}),
+      app: metaFrame?.meta.app ?? chosen?.meta.app ?? "browser",
+    },
+    payload: {
+      ...(screenshot ? { screenshot_data_url: screenshot } : {}),
+      live_session: {
+        started_at: wall(promoted.sessionStartedAt),
+        saved_at: wall(promoted.promotedAt),
+        duration_ms: Math.max(0, Math.round(promoted.durationMs)),
+        frame_count: frames.length,
+        qa,
+      },
+    },
+    extracted_text: extracted || null,
+    intent_text: note || DEFAULT_INTENT,
+    project_id: input.projectId ?? null,
+  };
+
+  if (!createContextMomentRequestSchema.safeParse(request).success) {
+    return { ok: false, reason: "schema_rejected" };
+  }
+  return {
+    ok: true,
+    request,
+    kept: {
+      frames: frames.length,
+      transcriptSegments: transcript.length,
+      screenshot: screenshot !== null,
+    },
+  };
+}
