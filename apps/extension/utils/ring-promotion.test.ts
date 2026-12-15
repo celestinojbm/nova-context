@@ -374,6 +374,46 @@ describe("limits and metadata hygiene", () => {
     expect(kept[0]!.question).toBe("q4");
   });
 
+  it("bounds an overlong app name instead of losing the whole save", () => {
+    // The ring does not bound meta.app; the API caps source_meta.app at 256.
+    const promoted = manual({
+      frames: [
+        {
+          seq: 1,
+          capturedAt: S0 + 5_000,
+          bytes: JPEG(1),
+          isKeyframe: false,
+          meta: { app: "a".repeat(300), title: "Spec review" },
+        },
+      ],
+    });
+    const res = promoteSlice({ promoted, confirmed: true, sessionStartedAtWallMs: WALL0 });
+    if (!res.ok) throw new Error(res.reason);
+    expect(res.request.source_meta?.app).toHaveLength(PROMOTION_LIMITS.appChars);
+    expect(createContextMomentRequestSchema.safeParse(res.request).success).toBe(true);
+  });
+
+  it("refuses Q&A the live-session schema would reject instead of storing it", () => {
+    const { promoted } = tenSeconds();
+    const bad = [
+      { question: "q", answer: "a".repeat(8_001), at: new Date(WALL0).toISOString() },
+      { question: "q".repeat(2_001), answer: "a", at: new Date(WALL0).toISOString() },
+      { question: "q", answer: "a", at: "yesterday" },
+    ];
+    for (const exchange of bad) {
+      const res = promoteSlice({ promoted, confirmed: true, sessionStartedAtWallMs: WALL0, qa: [exchange] });
+      expect(res).toEqual({ ok: false, reason: "schema_rejected" });
+    }
+    const good = promoteSlice({
+      promoted,
+      confirmed: true,
+      sessionStartedAtWallMs: WALL0,
+      qa: [{ question: "q", answer: "a", at: new Date(WALL0).toISOString() }],
+    });
+    if (!good.ok) throw new Error(good.reason);
+    expect(liveSessionMetaSchema.safeParse(good.request.payload?.live_session).success).toBe(true);
+  });
+
   it("refuses what the API schema would reject (bad project id)", () => {
     const { promoted } = tenSeconds();
     const res = promoteSlice({ promoted, confirmed: true, sessionStartedAtWallMs: WALL0, projectId: "nope" });

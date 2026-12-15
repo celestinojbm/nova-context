@@ -42,9 +42,11 @@
  * Stop reasons. CONTEXT_BUFFER.md §6 lists the purge triggers. The cap is
  * decided here, from the clock ("limit"). Every other trigger is detected
  * by the caller and passed to stop(reason): "manual" (user stop), and
- * "surface_close", "screen_lock", "inactivity", "panic". The reason is
- * kept so purgeReason matches what actually ended the session; a screen
- * lock must not be audited as a plain "session_end".
+ * "surface_close", "screen_lock", "inactivity", "panic". §3 adds one more:
+ * "indicator_failure" — if the indicator cannot render, the buffer must
+ * not run. The reason is kept so purgeReason matches what actually ended
+ * the session; a screen lock must not be audited as a plain "session_end",
+ * and an indicator that failed must not be audited as a user stop.
  *
  * Watchdog. §6: a trigger that fired without the purge being confirmed
  * within 2 s must be swept again. While stopping, `purgeOverdue` turns true
@@ -72,7 +74,13 @@ export const LIVE_SESSION = {
 export type LiveSessionState = "idle" | "active" | "stopping" | "ended";
 
 /** Triggers the caller detects and passes to stop(). The cap ("limit") is not one: the clock decides it. */
-export type ExternalStopReason = "manual" | "surface_close" | "screen_lock" | "inactivity" | "panic";
+export type ExternalStopReason =
+  | "manual"
+  | "surface_close"
+  | "screen_lock"
+  | "inactivity"
+  | "panic"
+  | "indicator_failure";
 
 export type StopReason = ExternalStopReason | "limit";
 
@@ -82,6 +90,7 @@ const EXTERNAL_STOP_REASONS: readonly ExternalStopReason[] = [
   "screen_lock",
   "inactivity",
   "panic",
+  "indicator_failure",
 ];
 
 /** What the visible indicator must show. Text is the UI's job, not ours. */

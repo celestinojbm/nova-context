@@ -1,6 +1,7 @@
 import {
   createContextMomentRequestSchema,
   LIVE_LIMITS,
+  liveSessionMetaSchema,
   type CreateContextMomentRequest,
   type LiveQaExchange,
 } from "@nova/schema";
@@ -73,6 +74,7 @@ export const PROMOTION_LIMITS = {
   extractedTextChars: 200_000,
   intentTextChars: 10_000,
   titleChars: 1_024,
+  appChars: 256,
   urlChars: 4_096,
   screenshotDataUrlChars: 1_500_000,
 } as const;
@@ -222,7 +224,12 @@ export function promoteSlice(input: PromotionInput): PromotionResult {
     source_meta: {
       title,
       ...(url ? { url } : {}),
-      app: metaFrame?.meta.app ?? frames[frames.length - 1]?.meta.app ?? "browser",
+      // Bounded like the title: the ring does not cap meta.app, and an
+      // overlong app name must not cost the user the whole save.
+      app: (metaFrame?.meta.app ?? frames[frames.length - 1]?.meta.app ?? "browser").slice(
+        0,
+        PROMOTION_LIMITS.appChars,
+      ),
     },
     payload: {
       ...(screenshot ? { screenshot_data_url: screenshot } : {}),
@@ -239,7 +246,13 @@ export function promoteSlice(input: PromotionInput): PromotionResult {
     project_id: input.projectId ?? null,
   };
 
-  if (!createContextMomentRequestSchema.safeParse(request).success) {
+  // The request schema only checks payload.live_session loosely (it cannot
+  // import live.ts); the strict shape is liveSessionMetaSchema. Check both so
+  // a malformed Q&A exchange is refused here, not stored.
+  if (
+    !createContextMomentRequestSchema.safeParse(request).success ||
+    !liveSessionMetaSchema.safeParse(request.payload?.live_session).success
+  ) {
     return { ok: false, reason: "schema_rejected" };
   }
   return {
