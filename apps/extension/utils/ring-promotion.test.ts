@@ -291,7 +291,7 @@ describe("frame choice and image type", () => {
     expect(createContextMomentRequestSchema.safeParse(res.request).success).toBe(true);
   });
 
-  it("keeps a maximum-size ring frame (1 MiB) within the API's data URL cap", () => {
+  it("keeps a maximum-size ring frame within the API's data URL cap", () => {
     const ring = new ContextRing(S0);
     ring.pushFrame({ capturedAt: S0 + 500, bytes: JPEG(5, CONTEXT_RING.maxFrameBytes) }, S0 + 500);
     const res = promoteSlice({ promoted: ring.promote(S0 + 1_000), confirmed: true, sessionStartedAtWallMs: WALL0 });

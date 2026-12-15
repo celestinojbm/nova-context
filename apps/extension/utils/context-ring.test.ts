@@ -541,12 +541,64 @@ describe("memory bounds", () => {
   const MAX_SEGS = CONTEXT_RING.maxSegmentsPerSlot;
   const MAX_CHARS = CONTEXT_RING.maxSegmentChars;
 
-  it("declares the budget: 1 MiB per frame, 32 segments per second, 2000 chars per segment", () => {
-    expect(MAX_FRAME).toBe(1024 * 1024);
+  it("declares the budget: 875 KiB per frame, 32 segments per second, 2000 chars per segment", () => {
+    expect(MAX_FRAME).toBe(875 * 1024);
     expect(MAX_SEGS).toBe(32);
     expect(MAX_CHARS).toBe(2_000);
-    // Frame bytes alone can never pass 60 MiB (CONTEXT_BUFFER.md §8, Android).
-    expect(CONTEXT_RING.capacity * MAX_FRAME).toBe(60 * 1024 * 1024);
+    expect(CONTEXT_RING.maxMetaFieldChars).toBe(4_096);
+    expect(CONTEXT_RING.maxRingBytes).toBe(60 * 1024 * 1024);
+  });
+
+  it("frames + transcript + metadata fit 60 MiB together, not frames alone (CONTEXT_BUFFER.md §8)", () => {
+    // Strings counted at 2 bytes per UTF-16 code unit: the worst case V8 stores.
+    const perSlot =
+      MAX_FRAME + MAX_SEGS * MAX_CHARS * 2 + 3 * CONTEXT_RING.maxMetaFieldChars * 2;
+    expect(perSlot).toBeLessThanOrEqual(1024 * 1024);
+    expect(CONTEXT_RING.capacity * perSlot).toBeLessThanOrEqual(CONTEXT_RING.maxRingBytes);
+  });
+
+  it("a ring filled to every limit reports heldBytes within 60 MiB", () => {
+    const ring = new ContextRing(T0);
+    const big = new Uint8Array(MAX_FRAME);
+    const longText = "t".repeat(MAX_CHARS);
+    const longMeta = "m".repeat(CONTEXT_RING.maxMetaFieldChars);
+    let now = T0;
+    for (let s = 0; s < 60; s++) {
+      now = T0 + s * 1_000 + 999;
+      big[0] = s & 255;
+      const meta = { app: longMeta, url: longMeta, title: longMeta };
+      expect(ring.pushFrame({ capturedAt: now, bytes: big, meta }, now).accepted).toBe(true);
+      for (let i = 0; i < MAX_SEGS; i++) {
+        expect(ring.pushTranscript(seg(longText, now - 10, now), now).accepted).toBe(true);
+      }
+    }
+    const st = ring.status(now);
+    expect(st.frameCount).toBe(60);
+    expect(st.transcriptCount).toBe(60 * MAX_SEGS);
+    expect(st.heldBytes).toBe(
+      60 * (MAX_FRAME + MAX_SEGS * MAX_CHARS * 2 + 3 * CONTEXT_RING.maxMetaFieldChars * 2),
+    );
+    expect(st.heldBytes).toBeLessThanOrEqual(CONTEXT_RING.maxRingBytes);
+  });
+
+  it("drops an oversized metadata field instead of storing or truncating it; the frame is kept", () => {
+    const ring = new ContextRing(T0);
+    const huge = "x".repeat(CONTEXT_RING.maxMetaFieldChars + 1);
+    const res = ring.pushFrame(
+      frame(T0 + 100, 4, { meta: { app: huge, url: "https://a.example/p", title: huge } }),
+      T0 + 100,
+    );
+    expect(res).toEqual({ accepted: true });
+    const snap = ring.promote(T0 + 200);
+    expect(snap.frames[0]!.meta).toEqual({ app: "browser", url: "https://a.example/p" });
+    expect(ring.status(T0 + 200).heldBytes).toBe(3 + ("browser".length + "https://a.example/p".length) * 2);
+  });
+
+  it("non-string metadata does not crash the capture loop", () => {
+    const ring = new ContextRing(T0);
+    const meta = { app: 42, url: { href: "x" }, title: null } as unknown as RingFrameInput["meta"];
+    expect(() => ring.pushFrame(frame(T0 + 100, 5, { meta }), T0 + 100)).not.toThrow();
+    expect(ring.promote(T0 + 200).frames[0]!.meta).toEqual({ app: "browser" });
   });
 
   it("accepts a frame of exactly maxFrameBytes and refuses one byte more without touching the slot", () => {
