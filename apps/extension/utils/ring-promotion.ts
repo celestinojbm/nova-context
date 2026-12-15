@@ -142,11 +142,29 @@ function pickScreenshot(frames: PromotedFrame[]): string | null {
   return null;
 }
 
+/**
+ * Lone UTF-16 surrogates become U+FFFD. source_meta is stored as jsonb, and
+ * Postgres rejects the `\ud83d`-style escape JSON.stringify writes for a
+ * lone surrogate: the request would pass the schema and fail on insert.
+ */
+function wellFormed(s: string): string {
+  return s.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
+}
+
+/** At most `max` UTF-16 units, never cutting a surrogate pair in half. */
+function bounded(raw: string, max: number): string {
+  const s = wellFormed(raw);
+  if (s.length <= max) return s;
+  const last = s.charCodeAt(max - 1);
+  return s.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max);
+}
+
 function safeUrl(raw: string | undefined): string | undefined {
   if (!raw || raw.length > PROMOTION_LIMITS.urlChars) return undefined;
+  const url = wellFormed(raw);
   try {
-    new URL(raw);
-    return raw;
+    new URL(url);
+    return url;
   } catch {
     return undefined;
   }
@@ -197,11 +215,16 @@ export function promoteSlice(input: PromotionInput): PromotionResult {
   const screenshot = pickScreenshot(frames);
   // Page metadata comes from the newest frame that has it.
   const metaFrame = [...frames].reverse().find((f) => f.meta.url || f.meta.title);
-  const title = metaFrame?.meta.title?.slice(0, PROMOTION_LIMITS.titleChars) || DEFAULT_TITLE;
+  const pageTitle = metaFrame?.meta.title
+    ? bounded(metaFrame.meta.title, PROMOTION_LIMITS.titleChars)
+    : "";
+  const title = pageTitle || DEFAULT_TITLE;
   const url = safeUrl(metaFrame?.meta.url);
 
   const body = transcriptText(transcript);
-  const extracted = [metaFrame?.meta.title, body].filter(Boolean).join("\n");
+  // The bounded title, not the raw one: the ring does not cap meta.title, and
+  // a page title alone must not push the text over the cap and lose the save.
+  const extracted = [pageTitle, body].filter(Boolean).join("\n");
   if (extracted.length > PROMOTION_LIMITS.extractedTextChars) {
     return { ok: false, reason: "text_too_large" };
   }
@@ -226,8 +249,8 @@ export function promoteSlice(input: PromotionInput): PromotionResult {
       ...(url ? { url } : {}),
       // Bounded like the title: the ring does not cap meta.app, and an
       // overlong app name must not cost the user the whole save.
-      app: (metaFrame?.meta.app ?? frames[frames.length - 1]?.meta.app ?? "browser").slice(
-        0,
+      app: bounded(
+        metaFrame?.meta.app ?? frames[frames.length - 1]?.meta.app ?? "browser",
         PROMOTION_LIMITS.appChars,
       ),
     },

@@ -393,6 +393,73 @@ describe("limits and metadata hygiene", () => {
     expect(createContextMomentRequestSchema.safeParse(res.request).success).toBe(true);
   });
 
+  it("never cuts an emoji in half when bounding title and app (jsonb rejects lone surrogates)", () => {
+    // Postgres jsonb refuses the "\ud83d" escape JSON.stringify writes for a
+    // lone surrogate, so a split emoji passes the schema and fails on insert.
+    const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+    const promoted = manual({
+      frames: [
+        {
+          seq: 1,
+          capturedAt: S0 + 5_000,
+          bytes: JPEG(1),
+          isKeyframe: false,
+          meta: {
+            app: "a".repeat(PROMOTION_LIMITS.appChars - 1) + "😀",
+            title: "t".repeat(PROMOTION_LIMITS.titleChars - 1) + "😀",
+            url: "https://example.com/doc",
+          },
+        },
+      ],
+    });
+    const res = promoteSlice({ promoted, confirmed: true, sessionStartedAtWallMs: WALL0 });
+    if (!res.ok) throw new Error(res.reason);
+    const meta = res.request.source_meta!;
+    expect(meta.app).toBe("a".repeat(PROMOTION_LIMITS.appChars - 1));
+    expect(meta.title).toBe("t".repeat(PROMOTION_LIMITS.titleChars - 1));
+    expect(JSON.stringify(meta)).not.toMatch(/\\ud[89a-f][0-9a-f]{2}/i);
+
+    // A whole emoji that fits is kept; a lone surrogate already in the page
+    // title or URL is replaced, not passed through.
+    const kept = promoteSlice({
+      promoted: manual({
+        frames: [
+          {
+            seq: 1,
+            capturedAt: S0 + 5_000,
+            bytes: JPEG(1),
+            isKeyframe: false,
+            meta: { app: "app 😀", title: "bad \uD83D title", url: "https://example.com/\uDE00" },
+          },
+        ],
+      }),
+      confirmed: true,
+      sessionStartedAtWallMs: WALL0,
+    });
+    if (!kept.ok) throw new Error(kept.reason);
+    expect(kept.request.source_meta?.app).toBe("app 😀");
+    expect(kept.request.source_meta?.title).toBe("bad � title");
+    for (const v of Object.values(kept.request.source_meta!)) {
+      if (typeof v === "string") expect(v).not.toMatch(lone);
+    }
+    expect(createContextMomentRequestSchema.safeParse(kept.request).success).toBe(true);
+  });
+
+  it("does not lose the save to an overlong page title: extracted_text carries the bounded title", () => {
+    const { promoted: base } = tenSeconds();
+    const huge = "t".repeat(PROMOTION_LIMITS.extractedTextChars + 1);
+    const promoted = {
+      ...base,
+      frames: base.frames.map((f) => ({ ...f, meta: { ...f.meta, title: huge } })),
+    };
+    const res = promoteSlice({ promoted, confirmed: true, sessionStartedAtWallMs: WALL0 });
+    if (!res.ok) throw new Error(res.reason);
+    expect(res.request.extracted_text).toBe(
+      `${"t".repeat(PROMOTION_LIMITS.titleChars)}\n[user] this is the bug\n[media] narrator says hi`,
+    );
+    expect(createContextMomentRequestSchema.safeParse(res.request).success).toBe(true);
+  });
+
   it("refuses Q&A the live-session schema would reject instead of storing it", () => {
     const { promoted } = tenSeconds();
     const bad = [
