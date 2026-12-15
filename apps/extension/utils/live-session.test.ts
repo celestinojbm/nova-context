@@ -569,3 +569,157 @@ describe("unwired", () => {
     }
   });
 });
+
+describe("stop reasons beyond manual (CONTEXT_BUFFER.md §6)", () => {
+  const triggers = [
+    ["surface_close", "surface_close"],
+    ["screen_lock", "screen_lock"],
+    ["inactivity", "inactivity"],
+    ["panic", "panic"],
+  ] as const;
+
+  for (const [reason, purge] of triggers) {
+    it(`stop("${reason}") is recorded and purges with "${purge}", not session_end`, () => {
+      const { session, at } = setup();
+      session.start();
+      at(5 * MIN);
+      const result = session.stop(reason);
+      expect(result.ok).toBe(true);
+      expect(result.snapshot).toMatchObject({
+        state: "stopping",
+        stopReason: reason,
+        stoppedAt: T0 + 5 * MIN,
+        elapsedMs: 5 * MIN,
+        purgeReason: purge,
+        indicator: { kind: "stopping_manual", visible: true, reason },
+      });
+      at(5 * MIN + 1);
+      expect(session.confirmStopped().snapshot).toMatchObject({
+        state: "ended",
+        stopReason: reason,
+        purgeReason: purge,
+        indicator: { kind: "stopped_manual", visible: true, reason },
+      });
+    });
+  }
+
+  it("defaults to manual → session_end", () => {
+    const { session, at } = setup();
+    session.start();
+    at(MIN);
+    expect(session.stop().snapshot).toMatchObject({ stopReason: "manual", purgeReason: "session_end" });
+  });
+
+  it("the cap still wins over a trigger reported at or after it", () => {
+    const { session, at } = setup();
+    session.start();
+    at(CAP);
+    const result = session.stop("screen_lock");
+    expect(result.ok).toBe(false);
+    expect(result.snapshot).toMatchObject({
+      stopReason: "limit",
+      purgeReason: "session_cap",
+      indicator: { kind: "stopping_limit", reason: "limit" },
+    });
+  });
+
+  it("the first reason sticks: a later panic cannot rewrite it", () => {
+    const { session, at } = setup();
+    session.start();
+    at(MIN);
+    session.stop("screen_lock");
+    const again = session.stop("panic");
+    expect(again.ok).toBe(false);
+    expect(again.snapshot.purgeReason).toBe("screen_lock");
+  });
+
+  it("rejects unknown reasons, and 'limit' (only the clock decides the cap), without mutating", () => {
+    const { session, at } = setup();
+    session.start();
+    at(MIN);
+    for (const bad of ["limit", "watchdog", "session_end", "", undefined as never]) {
+      if (bad === undefined) continue;
+      expect(() => session.stop(bad as never), String(bad)).toThrow(TypeError);
+    }
+    expect(session.snapshot()).toMatchObject({ state: "active", stopReason: null });
+  });
+
+  it("indicator.reason is null while idle or active", () => {
+    const { session } = setup();
+    expect(session.snapshot().indicator.reason).toBeNull();
+    session.start();
+    expect(session.snapshot().indicator.reason).toBeNull();
+  });
+
+  it("purgeReasonFor covers every stop reason", () => {
+    expect(purgeReasonFor("manual")).toBe("session_end");
+    expect(purgeReasonFor("limit")).toBe("session_cap");
+    expect(purgeReasonFor("surface_close")).toBe("surface_close");
+    expect(purgeReasonFor("screen_lock")).toBe("screen_lock");
+    expect(purgeReasonFor("inactivity")).toBe("inactivity");
+    expect(purgeReasonFor("panic")).toBe("panic");
+  });
+});
+
+describe("watchdog: unconfirmed purge (CONTEXT_BUFFER.md §3, §6)", () => {
+  it("is 2 seconds", () => {
+    expect(LIVE_SESSION.purgeConfirmMs).toBe(2_000);
+  });
+
+  it("is not overdue at 1.999 s after a stop, overdue at exactly 2 s", () => {
+    const { session, at } = setup();
+    session.start();
+    at(MIN);
+    session.stop("panic");
+    at(MIN + 1_999);
+    expect(session.snapshot()).toMatchObject({ state: "stopping", purgeOverdue: false });
+    at(MIN + 2_000);
+    expect(session.snapshot()).toMatchObject({ state: "stopping", purgeOverdue: true });
+  });
+
+  it("does not move the frozen duration or stoppedAt while waiting", () => {
+    const { session, at } = setup();
+    session.start();
+    at(MIN);
+    session.stop();
+    at(MIN + 10_000);
+    expect(session.snapshot()).toMatchObject({
+      stoppedAt: T0 + MIN,
+      elapsedMs: MIN,
+      remainingMs: 0,
+      indicator: { elapsedMs: MIN, remainingMs: 0 },
+    });
+  });
+
+  it("a cap noticed late is already overdue: the purge was due at the cap", () => {
+    const { session, at } = setup();
+    session.start();
+    at(CAP + 1_999);
+    expect(session.snapshot()).toMatchObject({ stopReason: "limit", purgeOverdue: false });
+    at(CAP + 5 * MIN);
+    expect(session.snapshot()).toMatchObject({ stopReason: "limit", purgeOverdue: true });
+  });
+
+  it("a clock that steps back cannot clear an overdue purge", () => {
+    const { session, at } = setup();
+    session.start();
+    at(MIN);
+    session.stop();
+    at(MIN + 3_000);
+    expect(session.snapshot().purgeOverdue).toBe(true);
+    at(MIN + 500);
+    expect(session.snapshot().purgeOverdue).toBe(true);
+  });
+
+  it("is false in every state but stopping", () => {
+    const { session, at } = setup();
+    expect(session.snapshot().purgeOverdue).toBe(false);
+    session.start();
+    at(MIN);
+    expect(session.snapshot().purgeOverdue).toBe(false);
+    session.stop();
+    at(MIN + 5_000);
+    expect(session.confirmStopped().snapshot.purgeOverdue).toBe(false);
+    expect(session.reset().snapshot.purgeOverdue).toBe(false);
+  });
+});

@@ -39,6 +39,20 @@
  * is scheduled, so a caller that never polls still gets the right answer
  * the next time it asks.
  *
+ * Stop reasons. CONTEXT_BUFFER.md §6 lists the purge triggers. The cap is
+ * decided here, from the clock ("limit"). Every other trigger is detected
+ * by the caller and passed to stop(reason): "manual" (user stop), and
+ * "surface_close", "screen_lock", "inactivity", "panic". The reason is
+ * kept so purgeReason matches what actually ended the session; a screen
+ * lock must not be audited as a plain "session_end".
+ *
+ * Watchdog. §6: a trigger that fired without the purge being confirmed
+ * within 2 s must be swept again. While stopping, `purgeOverdue` turns true
+ * once the clock is LIVE_SESSION.purgeConfirmMs past the stop; the caller
+ * then calls ContextRing.purge("watchdog") (idempotent: the first reason
+ * sticks) and confirmStopped(). A cap noticed late is overdue at once,
+ * because the purge was due at the cap, not when it was noticed.
+ *
  * Indicator. CONTEXT_BUFFER.md §2: the indicator is a commitment to
  * bystanders, not a preference. It has no "silent" mode: it is invisible
  * only when no session has ever been started (or after reset()), and a
@@ -51,11 +65,24 @@ export const LIVE_SESSION = {
   /** Same value as CONTEXT_RING.sessionMaxMs. */
   maxMs: 30 * 60 * 1000,
   defaultWarnBeforeMs: 60 * 1000,
+  /** §6 watchdog: a stop must be confirmed (purged) within this. */
+  purgeConfirmMs: 2 * 1000,
 } as const;
 
 export type LiveSessionState = "idle" | "active" | "stopping" | "ended";
 
-export type StopReason = "manual" | "limit";
+/** Triggers the caller detects and passes to stop(). The cap ("limit") is not one: the clock decides it. */
+export type ExternalStopReason = "manual" | "surface_close" | "screen_lock" | "inactivity" | "panic";
+
+export type StopReason = ExternalStopReason | "limit";
+
+const EXTERNAL_STOP_REASONS: readonly ExternalStopReason[] = [
+  "manual",
+  "surface_close",
+  "screen_lock",
+  "inactivity",
+  "panic",
+];
 
 /** What the visible indicator must show. Text is the UI's job, not ours. */
 export type IndicatorKind =
@@ -71,6 +98,11 @@ export interface LiveIndicator {
   kind: IndicatorKind;
   /** False only for "off". A stopped session still has to say it stopped. */
   visible: boolean;
+  /**
+   * Why the session stopped. Null while idle or active. The "_manual" kinds
+   * cover every stop that was not the cap; this field tells them apart.
+   */
+  reason: StopReason | null;
   /** Time left to the cap. 0 once the session is stopping or ended. */
   remainingMs: number;
   /** Elapsed session time, clamped to the cap. */
@@ -92,6 +124,8 @@ export interface LiveSessionSnapshot {
   warning: boolean;
   /** Reason to hand to ContextRing.purge() once stopping. */
   purgeReason: PurgeReason | null;
+  /** Stopping for at least LIVE_SESSION.purgeConfirmMs: run the watchdog purge. */
+  purgeOverdue: boolean;
   indicator: LiveIndicator;
 }
 
@@ -109,7 +143,14 @@ export interface LiveSessionOptions {
 }
 
 export function purgeReasonFor(reason: StopReason): PurgeReason {
-  return reason === "limit" ? "session_cap" : "session_end";
+  switch (reason) {
+    case "limit":
+      return "session_cap";
+    case "manual":
+      return "session_end";
+    default:
+      return reason;
+  }
 }
 
 export class LiveSession {
@@ -156,13 +197,19 @@ export class LiveSession {
     return this.accepted();
   }
 
-  /** active → stopping (manual). At or after the cap the stop is "limit" and this is rejected. */
-  stop(): LiveSessionResult {
+  /**
+   * active → stopping, for a trigger the caller detected (default "manual").
+   * At or after the cap the stop is "limit" and this is rejected.
+   */
+  stop(reason: ExternalStopReason = "manual"): LiveSessionResult {
+    if (!EXTERNAL_STOP_REASONS.includes(reason)) {
+      throw new TypeError(`unknown stop reason: ${String(reason)}`);
+    }
     const now = this.read();
     this.applyCap(now);
     if (this.state !== "active") return this.rejected();
     this.state = "stopping";
-    this.stopReason = "manual";
+    this.stopReason = reason;
     this.stoppedAt = this.lastNow;
     return this.accepted();
   }
@@ -202,8 +249,13 @@ export class LiveSession {
   }
 
   private applyCap(now: number): void {
-    if (this.state !== "active" || this.startedAt === null) return;
-    if (now > this.lastNow) this.lastNow = now;
+    if (this.startedAt === null) return;
+    // The clock keeps moving while stopping, so the watchdog can see an
+    // unconfirmed purge. It never moves stoppedAt or the frozen duration.
+    if ((this.state === "active" || this.state === "stopping") && now > this.lastNow) {
+      this.lastNow = now;
+    }
+    if (this.state !== "active") return;
     if (this.lastNow - this.startedAt >= LIVE_SESSION.maxMs) {
       this.state = "stopping";
       this.stopReason = "limit";
@@ -235,6 +287,10 @@ export class LiveSession {
     const live = this.state === "active";
     const remainingMs = live ? LIVE_SESSION.maxMs - elapsedMs : 0;
     const warning = live && remainingMs <= this.warnBeforeMs;
+    const purgeOverdue =
+      this.state === "stopping" &&
+      this.stoppedAt !== null &&
+      this.lastNow - this.stoppedAt >= LIVE_SESSION.purgeConfirmMs;
     return {
       state: this.state,
       startedAt: this.startedAt,
@@ -247,9 +303,11 @@ export class LiveSession {
         this.state === "stopping" || this.state === "ended"
           ? purgeReasonFor(this.stopReason ?? "manual")
           : null,
+      purgeOverdue,
       indicator: {
         kind: this.indicatorKind(warning),
         visible: this.state !== "idle",
+        reason: this.stopReason,
         remainingMs,
         elapsedMs,
       },
