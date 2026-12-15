@@ -1,5 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CONTEXT_RING,
@@ -541,12 +543,71 @@ describe("memory bounds", () => {
   const MAX_SEGS = CONTEXT_RING.maxSegmentsPerSlot;
   const MAX_CHARS = CONTEXT_RING.maxSegmentChars;
 
-  it("declares the budget: 1 MiB per frame, 32 segments per second, 2000 chars per segment", () => {
-    expect(MAX_FRAME).toBe(1024 * 1024);
+  it("declares the budget: 875 KiB per frame, 32 segments per second, 2000 chars per segment", () => {
+    expect(MAX_FRAME).toBe(875 * 1024);
     expect(MAX_SEGS).toBe(32);
     expect(MAX_CHARS).toBe(2_000);
-    // Frame bytes alone can never pass 60 MiB (CONTEXT_BUFFER.md §8, Android).
-    expect(CONTEXT_RING.capacity * MAX_FRAME).toBe(60 * 1024 * 1024);
+    expect(CONTEXT_RING.maxMetaFieldChars).toBe(4_096);
+    expect(CONTEXT_RING.maxAppChars).toBe(256);
+    expect(CONTEXT_RING.maxRingBytes).toBe(60 * 1024 * 1024);
+  });
+
+  it("frames + transcript + metadata fit 60 MiB together, not frames alone (CONTEXT_BUFFER.md §8)", () => {
+    // Strings counted at 2 bytes per UTF-16 code unit: the worst case V8 stores.
+    const perSlot =
+      MAX_FRAME +
+      MAX_SEGS * MAX_CHARS * 2 +
+      (CONTEXT_RING.maxAppChars + 2 * CONTEXT_RING.maxMetaFieldChars) * 2;
+    expect(perSlot).toBeLessThanOrEqual(1024 * 1024);
+    expect(CONTEXT_RING.capacity * perSlot).toBeLessThanOrEqual(CONTEXT_RING.maxRingBytes);
+  });
+
+  it("a ring filled to every limit reports heldBytes within 60 MiB", () => {
+    const ring = new ContextRing(T0);
+    const big = new Uint8Array(MAX_FRAME);
+    const longText = "t".repeat(MAX_CHARS);
+    const longMeta = "m".repeat(CONTEXT_RING.maxMetaFieldChars);
+    const longApp = "a".repeat(CONTEXT_RING.maxAppChars);
+    let now = T0;
+    for (let s = 0; s < 60; s++) {
+      now = T0 + s * 1_000 + 999;
+      big[0] = s & 255;
+      const meta = { app: longApp, url: longMeta, title: longMeta };
+      expect(ring.pushFrame({ capturedAt: now, bytes: big, meta }, now).accepted).toBe(true);
+      for (let i = 0; i < MAX_SEGS; i++) {
+        expect(ring.pushTranscript(seg(longText, now - 10, now), now).accepted).toBe(true);
+      }
+    }
+    const st = ring.status(now);
+    expect(st.frameCount).toBe(60);
+    expect(st.transcriptCount).toBe(60 * MAX_SEGS);
+    expect(st.heldBytes).toBe(
+      60 *
+        (MAX_FRAME +
+          MAX_SEGS * MAX_CHARS * 2 +
+          (CONTEXT_RING.maxAppChars + 2 * CONTEXT_RING.maxMetaFieldChars) * 2),
+    );
+    expect(st.heldBytes).toBeLessThanOrEqual(CONTEXT_RING.maxRingBytes);
+  });
+
+  it("drops an oversized metadata field instead of storing or truncating it; the frame is kept", () => {
+    const ring = new ContextRing(T0);
+    const huge = "x".repeat(CONTEXT_RING.maxMetaFieldChars + 1);
+    const res = ring.pushFrame(
+      frame(T0 + 100, 4, { meta: { app: huge, url: "https://a.example/p", title: huge } }),
+      T0 + 100,
+    );
+    expect(res).toEqual({ accepted: true });
+    const snap = ring.promote(T0 + 200);
+    expect(snap.frames[0]!.meta).toEqual({ app: "browser", url: "https://a.example/p" });
+    expect(ring.status(T0 + 200).heldBytes).toBe(3 + ("browser".length + "https://a.example/p".length) * 2);
+  });
+
+  it("non-string metadata does not crash the capture loop", () => {
+    const ring = new ContextRing(T0);
+    const meta = { app: 42, url: { href: "x" }, title: null } as unknown as RingFrameInput["meta"];
+    expect(() => ring.pushFrame(frame(T0 + 100, 5, { meta }), T0 + 100)).not.toThrow();
+    expect(ring.promote(T0 + 200).frames[0]!.meta).toEqual({ app: "browser" });
   });
 
   it("accepts a frame of exactly maxFrameBytes and refuses one byte more without touching the slot", () => {
@@ -665,6 +726,54 @@ describe("out-of-order frames", () => {
       T0 + 4_200,
       T0 + 5_000,
     ]);
+  });
+});
+
+describe("stored strings own their memory", () => {
+  // V8 can return slice() and trim() as views into the parent string. If the
+  // ring kept such a view, a short title or segment would pin the caller's
+  // whole parent and heldBytes would understate real memory by megabytes.
+  setFlagsFromString("--expose-gc");
+  const gc = runInNewContext("gc") as () => void;
+  const heapAfterGc = (): number => {
+    gc();
+    gc();
+    return process.memoryUsage().heapUsed;
+  };
+  const PARENT = 16_000_000;
+
+  it("a title, url or segment cut from a 16 MB string does not keep that string alive", () => {
+    const MAX_TEXT = CONTEXT_RING.maxSegmentChars;
+    const ring = new ContextRing(T0);
+    // Parents are built inside the closure so nothing but the ring can hold them.
+    const push = (s: number): void => {
+      const now = T0 + s * 1_000 + 500;
+      const c = String.fromCharCode(97 + s);
+      const title = (c.repeat(PARENT) + "!").slice(0, 200);
+      const url = `https://a.example/${c}${" ".repeat(PARENT)}`;
+      const text = (c.repeat(PARENT) + "?").slice(0, MAX_TEXT);
+      expect(ring.pushFrame(frame(now, s + 1, { meta: { url, title } }), now)).toEqual({ accepted: true });
+      expect(ring.pushTranscript(seg(text, now - 10, now), now)).toEqual({ accepted: true });
+    };
+    const before = heapAfterGc();
+    for (let s = 0; s < 4; s++) push(s);
+    const grown = heapAfterGc() - before;
+
+    // 4 slots × 3 parents × 16 MB ≈ 183 MiB if views were stored; a few KiB if copies.
+    expect(grown).toBeLessThan(8 * 1024 * 1024);
+    const snap = ring.promote(T0 + 4_000);
+    expect(snap.frames.map((f) => f.meta)).toEqual(
+      [0, 1, 2, 3].map((s) => {
+        const c = String.fromCharCode(97 + s);
+        return { app: "browser", url: `https://a.example/${c}`, title: c.repeat(200) };
+      }),
+    );
+    expect(snap.transcript.map((t) => t.text)).toEqual(
+      [0, 1, 2, 3].map((s) => String.fromCharCode(97 + s).repeat(MAX_TEXT)),
+    );
+    expect(ring.status(T0 + 4_000).heldBytes).toBe(
+      4 * (3 + ("browser".length + `https://a.example/a`.length + 200 + MAX_TEXT) * 2),
+    );
   });
 });
 

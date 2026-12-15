@@ -29,11 +29,20 @@
  * deliver out of order, and an older frame that lands late is rejected as
  * `stale_frame`. On a tie the later arrival replaces the earlier one.
  *
- * Memory. The ring is bounded by construction, not by caller discipline:
- * at most 60 frames of `maxFrameBytes` each (60 MiB, the Android budget in
- * CONTEXT_BUFFER.md §8) plus 60 × `maxSegmentsPerSlot` segments of at most
- * `maxSegmentChars` each. Oversized input is rejected, never truncated, so
- * nothing half-written ends up in a promotion.
+ * Memory. The ring is bounded by construction, not by caller discipline,
+ * and the bound covers everything a slot holds, not just frame bytes: one
+ * frame of at most `maxFrameBytes`, at most `maxSegmentsPerSlot` segments
+ * of `maxSegmentChars`, an app name of `maxAppChars` and a url and title
+ * of `maxMetaFieldChars`, with strings counted at 2 bytes per UTF-16 code
+ * unit. That sums to under 1 MiB per slot and `maxRingBytes` (60 MiB) for
+ * the ring: inside the extension's ~100 MB budget in CONTEXT_BUFFER.md §8,
+ * with the rest left as headroom for decode and ASR state. Oversized frames and segments are
+ * rejected, never truncated, so nothing half-written ends up in a
+ * promotion. An oversized or non-string metadata field is dropped (the
+ * frame is worth more than its title) and the frame is kept. Every string
+ * the ring stores is its own copy: V8 can hand back slice() and trim()
+ * results as views into the parent, and a 200-char title cut from a 20 MB
+ * page would otherwise keep all 20 MB alive for as long as the slot lives.
  *
  * Session. Writes are accepted on [startedAt, startedAt + 30min). At the
  * cap the ring purges and stays purged; a new session is a new instance.
@@ -48,12 +57,25 @@ export const CONTEXT_RING = {
   frameIntervalMs: 1_000,
   capacity: 60,
   sessionMaxMs: 30 * 60 * 1000,
-  /** Per frame. 60 slots × 1 MiB = 60 MiB worst case for frame bytes. */
-  maxFrameBytes: 1024 * 1024,
+  /** Whole ring, worst case: frames + transcript + metadata (≤ 1 MiB per slot). */
+  maxRingBytes: 60 * 1024 * 1024,
+  /**
+   * Per frame. What is left of a 1 MiB slot once transcript (32 × 2000 × 2 B
+   * = 125 KiB) and metadata ((256 + 2 × 4096) × 2 B = 16.5 KiB) are
+   * reserved, rounded down to a whole KiB.
+   */
+  maxFrameBytes: 875 * 1024,
   /** Per one-second bucket. A 33rd segment in the same second is refused. */
   maxSegmentsPerSlot: 32,
   /** Per segment, after trimming, in UTF-16 code units (String#length). */
   maxSegmentChars: 2_000,
+  /** Per url and title, after trimming. Longer is dropped. Matches the API's url cap. */
+  maxMetaFieldChars: 4_096,
+  /**
+   * App name, after trimming. Longer falls back to "browser". The API refuses
+   * an app over 256 chars, so a longer one would make "save this" fail.
+   */
+  maxAppChars: 256,
 } as const;
 
 export type TranscriptChannel = "user" | "media";
@@ -137,6 +159,8 @@ export interface ContextRingStatus {
   frameCount: number;
   transcriptCount: number;
   frameBytes: number;
+  /** Frame bytes plus transcript and metadata at 2 bytes per code unit. */
+  heldBytes: number;
   purgeReason: PurgeReason | null;
 }
 
@@ -161,10 +185,28 @@ function assertFinite(now: number): void {
   }
 }
 
+/**
+ * A flat copy of `s` that shares no memory with the caller's string. The
+ * structured-clone round trip writes the code units into a new string, so
+ * a view into a larger parent cannot pin that parent. Only called on
+ * strings already checked against their per-field limit.
+ */
+function ownedString(s: string): string {
+  return structuredClone(s);
+}
+
+/** A trimmed metadata string, or undefined if missing, not a string, or over `maxChars`. */
+function metaField(value: unknown, maxChars: number): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > maxChars) return undefined;
+  return ownedString(trimmed);
+}
+
 function copyMeta(meta: RingFrameMeta | undefined): SlotMeta {
-  const app = meta?.app?.trim() || "browser";
-  const url = meta?.url?.trim();
-  const title = meta?.title?.trim();
+  const app = metaField(meta?.app, CONTEXT_RING.maxAppChars) ?? "browser";
+  const url = metaField(meta?.url, CONTEXT_RING.maxMetaFieldChars);
+  const title = metaField(meta?.title, CONTEXT_RING.maxMetaFieldChars);
   return {
     app,
     ...(url ? { url } : {}),
@@ -228,13 +270,17 @@ export class ContextRing {
     let frameCount = 0;
     let transcriptCount = 0;
     let frameBytes = 0;
+    let stringUnits = 0;
     for (const slot of this.slots) {
       if (!slot) continue;
       occupiedSlots += 1;
       transcriptCount += slot.transcript.length;
+      for (const seg of slot.transcript) stringUnits += seg.text.length;
       if (slot.frame) {
         frameCount += 1;
         frameBytes += slot.frame.byteLength;
+        stringUnits +=
+          slot.meta.app.length + (slot.meta.url?.length ?? 0) + (slot.meta.title?.length ?? 0);
       }
     }
     return {
@@ -249,6 +295,7 @@ export class ContextRing {
       frameCount,
       transcriptCount,
       frameBytes,
+      heldBytes: frameBytes + stringUnits * 2,
       purgeReason: this.purgeReason,
     };
   }
@@ -307,10 +354,10 @@ export class ContextRing {
     if (segment.endMs < this.startedAt) return { accepted: false, reason: "before_session" };
     if (segment.endMs > now) return { accepted: false, reason: "outside_window" };
     const stored: TranscriptSegment = {
-      text,
+      text: ownedString(text),
       startMs: segment.startMs,
       endMs: segment.endMs,
-      channel: segment.channel,
+      channel: segment.channel === "user" ? "user" : "media",
     };
     const seq = this.bucketSeq(segment.endMs);
     const sameSecond = this.liveSlot(seq);

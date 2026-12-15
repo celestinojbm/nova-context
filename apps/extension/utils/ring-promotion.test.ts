@@ -291,7 +291,7 @@ describe("frame choice and image type", () => {
     expect(createContextMomentRequestSchema.safeParse(res.request).success).toBe(true);
   });
 
-  it("keeps a maximum-size ring frame (1 MiB) within the API's data URL cap", () => {
+  it("keeps a maximum-size ring frame within the API's data URL cap", () => {
     const ring = new ContextRing(S0);
     ring.pushFrame({ capturedAt: S0 + 500, bytes: JPEG(5, CONTEXT_RING.maxFrameBytes) }, S0 + 500);
     const res = promoteSlice({ promoted: ring.promote(S0 + 1_000), confirmed: true, sessionStartedAtWallMs: WALL0 });
@@ -303,6 +303,27 @@ describe("frame choice and image type", () => {
 });
 
 describe("limits and metadata hygiene", () => {
+  it("a ring app name at its limit is saved; one char more falls back to 'browser' instead of failing the save", () => {
+    for (const [length, expected] of [
+      [CONTEXT_RING.maxAppChars, "a".repeat(CONTEXT_RING.maxAppChars)],
+      [CONTEXT_RING.maxAppChars + 1, "browser"],
+    ] as const) {
+      const ring = new ContextRing(S0);
+      ring.pushFrame(
+        {
+          capturedAt: S0 + 500,
+          bytes: JPEG(1),
+          meta: { app: "a".repeat(length), url: "https://example.com/doc", title: "T" },
+        },
+        S0 + 500,
+      );
+      const res = promoteSlice({ promoted: ring.promote(S0 + 1_000), confirmed: true, sessionStartedAtWallMs: WALL0 });
+      if (!res.ok) throw new Error(res.reason);
+      expect(res.request.source_meta?.app).toBe(expected);
+      expect(createContextMomentRequestSchema.safeParse(res.request).success).toBe(true);
+    }
+  });
+
   function manual(overrides: Partial<PromotedContext>): PromotedContext {
     return {
       sessionStartedAt: S0,
