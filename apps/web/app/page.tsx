@@ -155,7 +155,10 @@ export default async function TimelinePage({
                 ) : null}
                 <div className="moment-body">
                   <p className="moment-title">
-                    <a href={`/moments/${m.id}`}>{title}</a>
+                    {/* `from=search` marks recall-then-open for ops:report (THEORY §6). */}
+                    <a href={query ? `/moments/${m.id}?from=search` : `/moments/${m.id}`}>
+                      {title}
+                    </a>
                     {m.intent_parsed && (
                       <span className="badge">
                         {m.intent_parsed.action_type.replace(/_/g, " ")}

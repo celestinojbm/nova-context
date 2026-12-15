@@ -132,6 +132,21 @@ describe.skipIf(!databaseUrl)("alpha bar (ROADMAP Horizon 2 metrics)", () => {
        VALUES ($1, $3, 1), ($2, $3, 25)`,
       [intentMoment, tier1Moment, alice.userId],
     );
+    // Opens (migration 0022), through the real endpoint: the intent capture
+    // was opened from a search result, then again from browsing (which must
+    // not erase the search open); the Tier-1 one only from browsing.
+    for (const [id, source] of [
+      [intentMoment, "search"],
+      [intentMoment, "browse"],
+      [tier1Moment, "browse"],
+    ] as const) {
+      const res = await alice.inject({
+        method: "POST",
+        url: `/v1/context/moments/${id}/opens`,
+        payload: { source },
+      });
+      expect(res.statusCode).toBe(204);
+    }
 
     // Bob signed up 30 days ago and captured on day 24 (inside week 4, and
     // inside the window). Carol signed up 40 days ago and only captured on
@@ -140,6 +155,14 @@ describe.skipIf(!databaseUrl)("alpha bar (ROADMAP Horizon 2 metrics)", () => {
     const bobMoment = await seedMoment(bobId, 6);
     await db.query(
       `INSERT INTO moment_retrievals (moment_id, user_id, best_rank) VALUES ($1, $2, 3)`,
+      [bobMoment, bobId],
+    );
+    // Bob opened his from a search result two days ago.
+    await db.query(
+      `INSERT INTO moment_opens (moment_id, user_id, first_opened_at, last_opened_at,
+                                 search_opened_at)
+       VALUES ($1, $2, now() - interval '2 days', now() - interval '2 days',
+               now() - interval '2 days')`,
       [bobMoment, bobId],
     );
     carolId = await seedUser(`alpha-bar-carol-${stamp}@example.test`, 40);
@@ -188,6 +211,41 @@ describe.skipIf(!databaseUrl)("alpha bar (ROADMAP Horizon 2 metrics)", () => {
     expect(inputs.captures_with_intent_retrieved).toBe(1); // rank 1
     // Bob's rank-3 hit counts; Alice's rank-25 one is past RETRIEVAL_TOP_K.
     expect(inputs.captures_without_intent_retrieved).toBe(1);
+  });
+
+  it("splits opens, and opens from a search result, by intent utterance", async () => {
+    const inputs = await collectAlphaBarInputs(db, { days: 14, userIds: scope() });
+    expect(inputs.captures_with_intent_opened).toBe(1);
+    // The later browse open did not clear the earlier search open.
+    expect(inputs.captures_with_intent_search_opened).toBe(1);
+    // Alice's Tier-1 (browse only) and Bob's (from search).
+    expect(inputs.captures_without_intent_opened).toBe(2);
+    expect(inputs.captures_without_intent_search_opened).toBe(1);
+  });
+
+  it("does not count opens after the reference time", async () => {
+    // Seen from 1 day ago, Bob's 6-day-old capture is still in the window
+    // and his 2-day-old open already happened; Alice's opens (just now) have
+    // not, and neither have her API captures.
+    const oneDayAgo = new Date(Date.now() - 24 * 3600 * 1000);
+    const inputs = await collectAlphaBarInputs(db, {
+      days: 14,
+      now: oneDayAgo,
+      userIds: scope(),
+    });
+    expect(inputs.captures_without_intent_opened).toBe(1);
+    expect(inputs.captures_without_intent_search_opened).toBe(1);
+    expect(inputs.captures_with_intent_opened).toBe(0);
+
+    // Seen from 3 days ago, Bob's open is in the future.
+    const threeDaysAgo = new Date(Date.now() - 3 * 24 * 3600 * 1000);
+    const earlier = await collectAlphaBarInputs(db, {
+      days: 14,
+      now: threeDaysAgo,
+      userIds: scope(),
+    });
+    expect(earlier.captures_without_intent_opened).toBe(0);
+    expect(earlier.captures_without_intent_search_opened).toBe(0);
   });
 
   it("measures capture-to-action from the moment row to confirmation", async () => {
@@ -243,6 +301,12 @@ describe.skipIf(!databaseUrl)("alpha bar (ROADMAP Horizon 2 metrics)", () => {
     expect(bar.intent_split.retrieval).toEqual({ source: "text_search", top_k: 10 });
     expect(bar.intent_split.with_intent.retrieval_rate).toBe(1);
     expect(bar.intent_split.without_intent.retrieval_rate).toBe(0.25);
+    expect(bar.intent_split.opens).toEqual({ source: "web_detail_view" });
+    expect(bar.intent_split.with_intent).toMatchObject({ open_rate: 1, search_open_rate: 1 });
+    expect(bar.intent_split.without_intent).toMatchObject({
+      open_rate: 0.5,
+      search_open_rate: 0.25,
+    });
     const text = JSON.stringify(bar);
     expect(text).not.toContain(SECRET_TEXT);
     expect(text).not.toContain("pricing page");

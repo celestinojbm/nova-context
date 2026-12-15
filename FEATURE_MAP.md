@@ -156,9 +156,17 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
   una fila por captura con `search_hits` y `best_rank`. Los listados sin texto no cuentan (es
   navegar, no recordar). Sin texto de la consulta ni contenido; respeta `NOVA_ANALYTICS=off`;
   sale en el export de cuenta y se borra con la captura y con la cuenta. "Devuelta" no es
-  "usada": la web ya tiene vista de detalle (`/moments/[id]`, §17), pero abrirla aún no se
-  registra. Test:
+  "usada": eso lo mide la apertura (abajo). Test:
   `services/api/test/integration/moment-retrievals.test.ts`.
+- **Apertura (prueba de falsación, THEORY §6):** la vista de detalle (`/moments/[id]`) llama a
+  `POST /v1/context/moments/:id/opens` con `source: "search" | "browse"`; los resultados de una
+  búsqueda con texto enlazan con `?from=search`. `moment_opens` (migración 0022) guarda una fila
+  por captura: `first_opened_at`, `last_opened_at` y `search_opened_at` (la primera apertura desde
+  una búsqueda; una apertura posterior desde el timeline no la borra). Sin contador: la página se
+  vuelve a renderizar tras cada edición. 204 también con `NOVA_ANALYTICS=off`; 404 para capturas
+  ajenas en ambos casos. Sale en el export y se borra con la captura y con la cuenta. Código:
+  `services/api/src/routes-moment-opens.ts`, `Analytics.trackOpen`. Test:
+  `services/api/test/integration/moment-opens.test.ts`.
 - **Archivos:** `services/api/src/routes-feedback.ts`, `routes-m4.ts` (`/v1/events`, `/v1/audit`),
   `services/api/src/analytics.ts`, `packages/schema/src/feedback.ts`, web `apps/web/app/audit/`.
 - **Tests:** `services/api/test/integration/{alpha-feedback,alpha-ops,alpha-blockers,m4}.test.ts`.
@@ -170,7 +178,9 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
   no incluye el tiempo del cliente antes de llegar a la API) y retención en semana 4 (>50 %).
   Añade la prueba de falsación de la teoría (`intent_split`): para capturas con y sin intención
   hablada, tasa de acción, de vínculo (sin Inbox) y de recuperación (alguna búsqueda con texto la
-  devolvió en el top 10, `RETRIEVAL_TOP_K`; ver `moment_retrievals` arriba). Excluye cuentas sintéticas (`*@alpha.local`, `*@nova-validate.invalid`, `dev@nova.local`)
+  devolvió en el top 10, `RETRIEVAL_TOP_K`; ver `moment_retrievals` arriba), de apertura
+  (`open_rate`) y de apertura desde una búsqueda (`search_open_rate`: recuperada y luego usada;
+  ver `moment_opens` arriba). Excluye cuentas sintéticas (`*@alpha.local`, `*@nova-validate.invalid`, `dev@nova.local`)
   salvo `--include-synthetic`. Solo cuentas y ratios, sin contenido. Código:
   `services/api/src/ops/alpha-bar.ts`. Tests: `services/api/src/ops/alpha-bar.test.ts`,
   `services/api/test/integration/alpha-bar.test.ts`.

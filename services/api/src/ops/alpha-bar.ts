@@ -38,8 +38,13 @@ import type pg from "pg";
  *     was project-linked (Inbox excluded, as above), led to a confirmed
  *     action, and was retrieved. Retrieved = a text-query search returned it
  *     in the top RETRIEVAL_TOP_K (moment_retrievals, migration 0020), at any
- *     time up to now. "Returned" is not "opened": the web has no open-a-
- *     moment view yet, and searches before 0020 was deployed are not there.
+ *     time up to now. "Returned" is not "used", so each arm also reports
+ *     the share the user OPENED in the web detail view (moment_opens,
+ *     migration 0022): `open_rate` from any source, and `search_open_rate`
+ *     only when the open came from a search result — recall followed by
+ *     use, the signal the theory is about. Opens count up to `now`. Searches
+ *     before 0020 and opens before 0022 was deployed are not there, and the
+ *     extension has no detail view, so web opens are the only opens.
  */
 
 export const ALPHA_BAR_TARGETS = {
@@ -73,10 +78,14 @@ export interface AlphaBarInputs {
   captures_with_intent_actioned: number;
   captures_with_intent_linked: number;
   captures_with_intent_retrieved: number;
+  captures_with_intent_opened: number;
+  captures_with_intent_search_opened: number;
   captures_without_intent: number;
   captures_without_intent_actioned: number;
   captures_without_intent_linked: number;
   captures_without_intent_retrieved: number;
+  captures_without_intent_opened: number;
+  captures_without_intent_search_opened: number;
 }
 
 export type AlphaBarStatus = "pass" | "fail" | "insufficient_data";
@@ -93,6 +102,10 @@ export interface IntentSplitArm {
   action_rate: number | null;
   linked_rate: number | null;
   retrieval_rate: number | null;
+  /** Opened in the web detail view, from any source. */
+  open_rate: number | null;
+  /** Opened in the web detail view from a search result (recall, then use). */
+  search_open_rate: number | null;
 }
 
 export interface AlphaBar {
@@ -117,6 +130,8 @@ export interface AlphaBar {
     without_intent: IntentSplitArm;
     /** How `retrieval_rate` is defined; see the header comment. */
     retrieval: { source: "text_search"; top_k: number };
+    /** How `open_rate` / `search_open_rate` are defined; see the header comment. */
+    opens: { source: "web_detail_view" };
   };
 }
 
@@ -222,6 +237,11 @@ export function evaluateAlphaBar(inputs: AlphaBarInputs): AlphaBar {
         action_rate: ratio(inputs.captures_with_intent_actioned, inputs.captures_with_intent),
         linked_rate: ratio(inputs.captures_with_intent_linked, inputs.captures_with_intent),
         retrieval_rate: ratio(inputs.captures_with_intent_retrieved, inputs.captures_with_intent),
+        open_rate: ratio(inputs.captures_with_intent_opened, inputs.captures_with_intent),
+        search_open_rate: ratio(
+          inputs.captures_with_intent_search_opened,
+          inputs.captures_with_intent,
+        ),
       },
       without_intent: {
         captures: inputs.captures_without_intent,
@@ -234,8 +254,14 @@ export function evaluateAlphaBar(inputs: AlphaBarInputs): AlphaBar {
           inputs.captures_without_intent_retrieved,
           inputs.captures_without_intent,
         ),
+        open_rate: ratio(inputs.captures_without_intent_opened, inputs.captures_without_intent),
+        search_open_rate: ratio(
+          inputs.captures_without_intent_search_opened,
+          inputs.captures_without_intent,
+        ),
       },
       retrieval: { source: "text_search", top_k: RETRIEVAL_TOP_K },
+      opens: { source: "web_detail_view" },
     },
   };
 }
@@ -299,10 +325,14 @@ export async function collectAlphaBarInputs(
     with_intent_actioned: string;
     with_intent_linked: string;
     with_intent_retrieved: string;
+    with_intent_opened: string;
+    with_intent_search_opened: string;
     without_intent: string;
     without_intent_actioned: string;
     without_intent_linked: string;
     without_intent_retrieved: string;
+    without_intent_opened: string;
+    without_intent_search_opened: string;
   }>(
     `${base},
     flagged AS (
@@ -312,6 +342,10 @@ export async function collectAlphaBarInputs(
                 AND ${CONFIRMED}) AS actioned,
         EXISTS (SELECT 1 FROM moment_retrievals r WHERE r.moment_id = win.id
                 AND r.best_rank <= $6) AS retrieved,
+        EXISTS (SELECT 1 FROM moment_opens o, ref WHERE o.moment_id = win.id
+                AND o.first_opened_at <= ref.now) AS opened,
+        EXISTS (SELECT 1 FROM moment_opens o, ref WHERE o.moment_id = win.id
+                AND o.search_opened_at <= ref.now) AS search_opened,
         (win.project_id IS NOT NULL AND p.name IS DISTINCT FROM $5) AS is_linked,
         p.name AS project_name
       FROM win LEFT JOIN projects p ON p.id = win.project_id
@@ -325,10 +359,14 @@ export async function collectAlphaBarInputs(
       count(*) FILTER (WHERE has_intent AND actioned) AS with_intent_actioned,
       count(*) FILTER (WHERE has_intent AND is_linked) AS with_intent_linked,
       count(*) FILTER (WHERE has_intent AND retrieved) AS with_intent_retrieved,
+      count(*) FILTER (WHERE has_intent AND opened) AS with_intent_opened,
+      count(*) FILTER (WHERE has_intent AND search_opened) AS with_intent_search_opened,
       count(*) FILTER (WHERE NOT has_intent) AS without_intent,
       count(*) FILTER (WHERE NOT has_intent AND actioned) AS without_intent_actioned,
       count(*) FILTER (WHERE NOT has_intent AND is_linked) AS without_intent_linked,
-      count(*) FILTER (WHERE NOT has_intent AND retrieved) AS without_intent_retrieved
+      count(*) FILTER (WHERE NOT has_intent AND retrieved) AS without_intent_retrieved,
+      count(*) FILTER (WHERE NOT has_intent AND opened) AS without_intent_opened,
+      count(*) FILTER (WHERE NOT has_intent AND search_opened) AS without_intent_search_opened
     FROM flagged`,
     [...params, RETRIEVAL_TOP_K],
   );
@@ -388,10 +426,14 @@ export async function collectAlphaBarInputs(
     captures_with_intent_actioned: Number(c.with_intent_actioned),
     captures_with_intent_linked: Number(c.with_intent_linked),
     captures_with_intent_retrieved: Number(c.with_intent_retrieved),
+    captures_with_intent_opened: Number(c.with_intent_opened),
+    captures_with_intent_search_opened: Number(c.with_intent_search_opened),
     captures_without_intent: Number(c.without_intent),
     captures_without_intent_actioned: Number(c.without_intent_actioned),
     captures_without_intent_linked: Number(c.without_intent_linked),
     captures_without_intent_retrieved: Number(c.without_intent_retrieved),
+    captures_without_intent_opened: Number(c.without_intent_opened),
+    captures_without_intent_search_opened: Number(c.without_intent_search_opened),
   };
 }
 
