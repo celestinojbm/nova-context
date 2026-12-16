@@ -1,4 +1,5 @@
 import type pg from "pg";
+import type { FeedbackCategory } from "@nova/schema";
 
 /**
  * Horizon-2 alpha bar (docs/ROADMAP.md, "Success metrics (the alpha bar)"),
@@ -40,6 +41,16 @@ import type pg from "pg";
  *     in the top RETRIEVAL_TOP_K (moment_retrievals, migration 0020), at any
  *     time up to now. "Returned" is not "opened": the web has no open-a-
  *     moment view yet, and searches before 0020 was deployed are not there.
+ *   - Complaining users ("at least 5 users who complain when it breaks"):
+ *     distinct population users who filed alpha feedback in a BREAKAGE
+ *     category (BREAKAGE_FEEDBACK_CATEGORIES) within the window. Wishes
+ *     (`feature`, `ux`) and `privacy` concerns are not "it broke". One user
+ *     filing ten reports counts once. It is a proxy: it counts people who
+ *     reported a break through the in-product form, not people who were
+ *     annoyed and said so elsewhere, and it rises with bugs as well as with
+ *     engagement — read it next to the other metrics, never alone. The
+ *     detail also says how many of them captured in the window: a complaint
+ *     from someone who stopped capturing reads as churn, not attachment.
  */
 
 export const ALPHA_BAR_TARGETS = {
@@ -48,7 +59,17 @@ export const ALPHA_BAR_TARGETS = {
   linked_share: 0.4, // strictly greater than
   capture_to_action_p75_seconds: 30, // strictly less than
   week4_retention: 0.5, // strictly greater than
+  complaining_users: 5, // at least
 } as const;
+
+/** Feedback categories that mean "something broke" (see header comment). */
+export const BREAKAGE_FEEDBACK_CATEGORIES = [
+  "bug",
+  "capture_failure",
+  "search_failure",
+  "live_failure",
+  "notion_failure",
+] as const satisfies readonly FeedbackCategory[];
 
 /** Below this sample size a ratio/percentile is reported as insufficient. */
 export const ALPHA_BAR_MIN_SAMPLE = 5;
@@ -77,6 +98,9 @@ export interface AlphaBarInputs {
   captures_without_intent_actioned: number;
   captures_without_intent_linked: number;
   captures_without_intent_retrieved: number;
+  complaining_users: number;
+  /** Of `complaining_users`, those with ≥1 capture in the window. */
+  complaining_users_active: number;
 }
 
 export type AlphaBarStatus = "pass" | "fail" | "insufficient_data";
@@ -104,6 +128,7 @@ export interface AlphaBar {
     linked_share: AlphaBarMetric;
     capture_to_action_p75_seconds: AlphaBarMetric;
     week4_retention: AlphaBarMetric;
+    complaining_users: AlphaBarMetric;
   };
   detail: {
     window_captures: number;
@@ -111,6 +136,7 @@ export interface AlphaBar {
     capture_to_action_p50_seconds: number | null;
     week4_eligible_users: number;
     week4_retained_users: number;
+    complaining_users_active: number;
   };
   intent_split: {
     with_intent: IntentSplitArm;
@@ -193,6 +219,14 @@ export function evaluateAlphaBar(inputs: AlphaBarInputs): AlphaBar {
       `> ${t.week4_retention}`,
       (v) => v > t.week4_retention,
     ),
+    // A head count like active_users: zero complainers is a real answer.
+    complaining_users: metric(
+      inputs.complaining_users,
+      inputs.complaining_users,
+      `>= ${t.complaining_users}`,
+      (v) => v >= t.complaining_users,
+      { places: 0, minSample: 0 },
+    ),
   };
 
   const statuses = Object.values(metrics).map((m) => m.status);
@@ -215,6 +249,7 @@ export function evaluateAlphaBar(inputs: AlphaBarInputs): AlphaBar {
           : round(inputs.capture_to_action_p50_seconds, 1),
       week4_eligible_users: inputs.week4_eligible_users,
       week4_retained_users: inputs.week4_retained_users,
+      complaining_users_active: inputs.complaining_users_active,
     },
     intent_split: {
       with_intent: {
@@ -369,6 +404,22 @@ export async function collectAlphaBarInputs(
     params.slice(0, 4),
   );
 
+  // Feedback filed in the window, in a breakage category, by the population.
+  const complaints = await db.query<{ users: string; active: string }>(
+    `${base},
+    complainers AS (
+      SELECT DISTINCT f.user_id FROM alpha_feedback f JOIN pop ON pop.id = f.user_id, ref
+      WHERE f.category = ANY($5::text[])
+        AND f.created_at > ref.now - make_interval(days => $2::int)
+        AND f.created_at <= ref.now
+    )
+    SELECT count(*) AS users,
+      count(*) FILTER (WHERE EXISTS (SELECT 1 FROM win WHERE win.user_id = complainers.user_id))
+        AS active
+    FROM complainers`,
+    [...params.slice(0, 4), BREAKAGE_FEEDBACK_CATEGORIES],
+  );
+
   const c = captures.rows[0]!;
   const l = latency.rows[0]!;
   const r = retention.rows[0]!;
@@ -392,6 +443,8 @@ export async function collectAlphaBarInputs(
     captures_without_intent_actioned: Number(c.without_intent_actioned),
     captures_without_intent_linked: Number(c.without_intent_linked),
     captures_without_intent_retrieved: Number(c.without_intent_retrieved),
+    complaining_users: Number(complaints.rows[0]!.users),
+    complaining_users_active: Number(complaints.rows[0]!.active),
   };
 }
 

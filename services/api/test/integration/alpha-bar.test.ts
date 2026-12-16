@@ -25,8 +25,18 @@ describe.skipIf(!databaseUrl)("alpha bar (ROADMAP Horizon 2 metrics)", () => {
   let carolId: string;
   let synthId: string;
   let validateOrphanId: string;
+  let frankId: string;
   const stamp = Date.now();
   const SECRET_TEXT = `alpha bar secret page text ${stamp}`;
+  const FEEDBACK_TEXT = `alpha bar private feedback text ${stamp}`;
+
+  async function seedFeedback(userId: string, category: string, ageDays: number): Promise<void> {
+    await db.query(
+      `INSERT INTO alpha_feedback (user_id, category, message, created_at)
+       VALUES ($1, $2, $3, now() - make_interval(days => $4))`,
+      [userId, category, FEEDBACK_TEXT, ageDays],
+    );
+  }
 
   async function capture(
     user: TestUser,
@@ -151,17 +161,49 @@ describe.skipIf(!databaseUrl)("alpha bar (ROADMAP Horizon 2 metrics)", () => {
     // Post-deploy validation-gate account whose cleanup failed: no captures,
     // but old enough to be week-4 eligible. Must not dilute retention.
     validateOrphanId = await seedUser(`validate-${stamp}@nova-validate.invalid`, 35);
+
+    // Complaints ("users who complain when it breaks"):
+    //  - Alice, through the real API: two bug reports (one user, counted
+    //    once) and a feature wish (not a breakage);
+    for (const category of ["bug", "bug", "feature"]) {
+      const res = await alice.inject({
+        method: "POST",
+        url: "/v1/feedback",
+        payload: { category, message: FEEDBACK_TEXT },
+      });
+      expect(res.statusCode).toBe(201);
+    }
+    //  - Bob: a capture failure 3 days ago (he captured in the window);
+    await seedFeedback(bobId, "capture_failure", 3);
+    //  - Carol: a bug 4 days ago, but no capture in the window → counted,
+    //    and NOT among the active complainers;
+    await seedFeedback(carolId, "bug", 4);
+    //  - Frank: a privacy concern and a UX note (not breakages) plus a bug
+    //    from before the 14-day window → not counted;
+    frankId = await seedUser(`alpha-bar-frank-${stamp}@example.test`, 25);
+    await seedFeedback(frankId, "privacy", 1);
+    await seedFeedback(frankId, "ux", 1);
+    await seedFeedback(frankId, "bug", 20);
+    //  - the synthetic account: excluded unless asked for.
+    await seedFeedback(synthId, "bug", 1);
   });
 
   afterAll(async () => {
     await db?.query(`DELETE FROM users WHERE id = ANY($1::uuid[])`, [
-      [bobId, carolId, synthId, validateOrphanId].filter(Boolean),
+      [bobId, carolId, synthId, validateOrphanId, frankId].filter(Boolean),
     ]);
     await db?.end();
     await app?.close();
   });
 
-  const scope = (): string[] => [alice.userId, bobId, carolId, synthId, validateOrphanId];
+  const scope = (): string[] => [
+    alice.userId,
+    bobId,
+    carolId,
+    synthId,
+    validateOrphanId,
+    frankId,
+  ];
 
   it("counts window captures, active users and linking without the Inbox", async () => {
     const inputs = await collectAlphaBarInputs(db, { days: 14, userIds: scope() });
@@ -205,6 +247,15 @@ describe.skipIf(!databaseUrl)("alpha bar (ROADMAP Horizon 2 metrics)", () => {
     expect(inputs.week4_retained_users).toBe(1); // bob
   });
 
+  it("counts distinct users who reported a breakage in the window", async () => {
+    const inputs = await collectAlphaBarInputs(db, { days: 14, userIds: scope() });
+    // Alice (2 bugs → 1), Bob, Carol. Not Frank: privacy/ux are not
+    // breakages and his bug is 20 days old. Not the synthetic account.
+    expect(inputs.complaining_users).toBe(3);
+    // Carol complained but did not capture in the window.
+    expect(inputs.complaining_users_active).toBe(2);
+  });
+
   it("includes synthetic accounts only when asked", async () => {
     const withSynth = await collectAlphaBarInputs(db, {
       days: 14,
@@ -216,6 +267,9 @@ describe.skipIf(!databaseUrl)("alpha bar (ROADMAP Horizon 2 metrics)", () => {
     // The validation-gate orphan only shows up as an eligible, unretained user.
     expect(withSynth.week4_eligible_users).toBe(3);
     expect(withSynth.week4_retained_users).toBe(1);
+    // + the synthetic account's bug (it captured 1 day ago → active).
+    expect(withSynth.complaining_users).toBe(4);
+    expect(withSynth.complaining_users_active).toBe(3);
   });
 
   it("honors the reference time (`now`)", async () => {
@@ -229,6 +283,9 @@ describe.skipIf(!databaseUrl)("alpha bar (ROADMAP Horizon 2 metrics)", () => {
     });
     expect(inputs.window_captures).toBe(1);
     expect(inputs.active_users).toBe(1);
+    // Only Frank's 20-day-old bug is in that window; he never captured.
+    expect(inputs.complaining_users).toBe(1);
+    expect(inputs.complaining_users_active).toBe(0);
   });
 
   it("evaluates to a verdict and carries no captured content", async () => {
@@ -240,12 +297,16 @@ describe.skipIf(!databaseUrl)("alpha bar (ROADMAP Horizon 2 metrics)", () => {
     // 1 of 5 window captures is in a real project: 0.2 is not > 0.4.
     expect(bar.metrics.linked_share).toMatchObject({ value: 0.2, status: "fail", sample: 5 });
     expect(bar.metrics.capture_to_action_p75_seconds.status).toBe("insufficient_data");
+    // 3 complainers is short of 5; a head count, so a real fail.
+    expect(bar.metrics.complaining_users).toMatchObject({ value: 3, status: "fail", sample: 3 });
+    expect(bar.detail.complaining_users_active).toBe(2);
     expect(bar.intent_split.retrieval).toEqual({ source: "text_search", top_k: 10 });
     expect(bar.intent_split.with_intent.retrieval_rate).toBe(1);
     expect(bar.intent_split.without_intent.retrieval_rate).toBe(0.25);
     const text = JSON.stringify(bar);
     expect(text).not.toContain(SECRET_TEXT);
     expect(text).not.toContain("pricing page");
+    expect(text).not.toContain(FEEDBACK_TEXT);
     expect(text).not.toContain(alice.userId);
   });
 
@@ -288,9 +349,11 @@ describe.skipIf(!databaseUrl)("alpha bar (ROADMAP Horizon 2 metrics)", () => {
       "active_users",
       "capture_to_action_p75_seconds",
       "captures_per_user_per_week",
+      "complaining_users",
       "linked_share",
       "week4_retention",
     ]);
     expect(JSON.stringify(report.alpha_bar)).not.toContain(SECRET_TEXT);
+    expect(JSON.stringify(report.alpha_bar)).not.toContain(FEEDBACK_TEXT);
   });
 });
