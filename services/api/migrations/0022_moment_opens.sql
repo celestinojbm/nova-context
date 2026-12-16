@@ -19,6 +19,14 @@
 --
 -- Numbered 0022, not 0021: an open PR (#56) already claims 0021.
 
+-- Waits at most 3 s for its locks. The two foreign keys take SHARE ROW
+-- EXCLUSIVE on context_moments and users (their writes wait) for a few ms;
+-- without a timeout, a long open transaction on either table would make this
+-- wait indefinitely and queue every capture write behind it. On timeout the
+-- runner rolls back and nothing is left behind: run db:migrate again. LOCAL:
+-- ends with the runner's transaction for this file.
+SET LOCAL lock_timeout = '3s';
+
 CREATE TABLE IF NOT EXISTS moment_opens (
   moment_id        uuid PRIMARY KEY REFERENCES context_moments(id) ON DELETE CASCADE,
   user_id          uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,

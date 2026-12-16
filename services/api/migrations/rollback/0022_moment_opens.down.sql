@@ -9,5 +9,10 @@
 -- 204, but the log noise is avoidable), 2) run this file. 0022 is additive, so
 -- this restores the exact pre-0022 schema. Only the open timestamps are lost.
 
+-- Waits at most 3 s for its locks: dropping the foreign keys takes ACCESS
+-- EXCLUSIVE on context_moments and users (reads and writes wait) for a few
+-- ms. On timeout nothing changes (one transaction): run it again.
+SET LOCAL lock_timeout = '3s';
+
 DROP TABLE IF EXISTS moment_opens;
 DELETE FROM schema_migrations WHERE name = '0022_moment_opens.sql';
