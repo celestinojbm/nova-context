@@ -1,5 +1,6 @@
 import type pg from "pg";
 import { computeAlphaBar, type AlphaBar } from "./alpha-bar.js";
+import { computeAsrQuality, type AsrQuality } from "./asr-quality.js";
 
 /**
  * M13 alpha usage report — the real-world feedback loop, aggregated.
@@ -41,6 +42,8 @@ export interface AlphaReport {
   feedback_by_category: Record<string, number>;
   /** ROADMAP Horizon-2 success metrics, same window; see ops/alpha-bar.ts. */
   alpha_bar: AlphaBar;
+  /** ROADMAP Horizon-2 risk "ASR quality…", same window; see ops/asr-quality.ts. */
+  asr_quality: AsrQuality;
   warnings: string[];
   generated_at: string;
 }
@@ -97,6 +100,11 @@ export async function runAlphaReport(
   );
 
   const alphaBar = await computeAlphaBar(db, {
+    days,
+    includeSynthetic: opts.includeSynthetic ?? false,
+  });
+
+  const asrQuality = await computeAsrQuality(db, {
     days,
     includeSynthetic: opts.includeSynthetic ?? false,
   });
@@ -163,6 +171,7 @@ export async function runAlphaReport(
       feedbackByCategory.rows.map((r) => [r.category, Number(r.n)]),
     ),
     alpha_bar: alphaBar,
+    asr_quality: asrQuality,
     warnings,
     generated_at: new Date().toISOString(),
   };

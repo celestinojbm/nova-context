@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { enrichmentResultSchema, enrichmentStatusSchema } from "./enrichment.js";
 import { parsedIntentSchema, projectSuggestionSchema } from "./intent.js";
+import { intentInputSchema } from "./intent-input.js";
 
 /**
  * Contracts for the Context Moment ingestion path (M0 surface).
@@ -78,6 +79,9 @@ export const createContextMomentRequestSchema = z
     // never accidentally request unsafe retention; production additionally
     // forces this on regardless of what the client sends.
     strict_image_redaction: z.boolean().default(true),
+    // ROADMAP H2 (ASR quality): how the instruction was produced — numbers
+    // only, never text. Optional: older clients omit it. See intent-input.ts.
+    intent_input: intentInputSchema.optional(),
   })
   .strict();
 // Input type (defaults still optional) — clients build this shape.

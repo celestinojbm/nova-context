@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { ProjectSuggestion } from "@nova/schema";
+import { buildIntentInput, type ProjectSuggestion } from "@nova/schema";
 import { CAPTURE_MODES, type CaptureMode } from "@nova/context-engine";
 import {
   disconnect,
@@ -45,6 +45,10 @@ export function App() {
   const [consented, setConsented] = useState<boolean | null>(null);
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
   const recorderRef = useRef(new PushToTalkRecorder());
+  // Transcripts received for the current draft, in order. Only their lengths
+  // and the edit distance to the submitted text leave the panel (ASR-quality
+  // instrumentation, packages/schema/src/intent-input.ts).
+  const transcriptsRef = useRef<string[]>([]);
 
   useEffect(() => {
     void loadSettings().then((s) => {
@@ -86,6 +90,7 @@ export function App() {
     trackEvent(settings, "instant_capture_started");
     try {
       const captured = await captureActiveTab(settings.captureMode);
+      transcriptsRef.current = [];
       setDraft(captured);
       setState("confirm");
     } catch (err) {
@@ -126,6 +131,7 @@ export function App() {
     setTranscribing(true);
     try {
       const { transcript } = await transcribeAudio(settings, clip);
+      transcriptsRef.current.push(transcript);
       // Transcript is editable text — append to whatever was already typed.
       const nextText = [intent.trim(), transcript].filter(Boolean).join(" ");
       setIntent(nextText);
@@ -146,11 +152,19 @@ export function App() {
     setState("submitting");
     setError(null);
     try {
-      const body = toCreateMomentRequest(draft, intent, projectId || null);
+      const transcripts = transcriptsRef.current;
+      const body = toCreateMomentRequest(
+        draft,
+        intent,
+        projectId || null,
+        // Nothing to report for a capture with neither voice nor instruction.
+        transcripts.length || intent.trim() ? buildIntentInput(transcripts, intent) : undefined,
+      );
       const created = await postMoment(settings, body);
       const parts = [`Saved moment ${created.id.slice(0, 8)}…`];
       if (created.task) parts.push(`Task created: “${created.task.title}”`);
       setSuccess(parts.join(" "));
+      transcriptsRef.current = [];
       setDraft(null);
       setIntent("");
       setSuggestion(null);
@@ -165,6 +179,7 @@ export function App() {
 
   function onCancel() {
     recorderRef.current.release();
+    transcriptsRef.current = [];
     setListening(false);
     setDraft(null);
     setIntent("");

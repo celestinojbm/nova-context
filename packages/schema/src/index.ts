@@ -1,5 +1,6 @@
 export * from "./context-moment.js";
 export * from "./intent.js";
+export * from "./intent-input.js";
 export * from "./task.js";
 export * from "./enrichment.js";
 export * from "./search.js";

@@ -1,4 +1,8 @@
-import type { CreateContextMomentRequest } from "@nova/schema";
+import {
+  type CreateContextMomentRequest,
+  type IntentInput,
+  intentInputSchema,
+} from "@nova/schema";
 
 /**
  * Injected into the active tab via chrome.scripting.executeScript.
@@ -147,11 +151,16 @@ export async function captureActiveTab(
   return { page, screenshotDataUrl };
 }
 
-/** Shape a capture draft + typed instruction into the API contract. */
+/** Shape a capture draft + typed instruction into the API contract.
+ * `intentInput` carries only counters about how the instruction was made. It
+ * is optional on the server, but the request schema is strict: a report out
+ * of range (e.g. more than 100 clips) would 400 the whole capture. Telemetry
+ * must never cost a capture, so such a report is dropped here instead. */
 export function toCreateMomentRequest(
   draft: CaptureDraft,
   intentText: string,
   projectId: string | null,
+  intentInput?: IntentInput,
 ): CreateContextMomentRequest {
   const { page } = draft;
   return {
@@ -175,5 +184,8 @@ export function toCreateMomentRequest(
     extracted_text: [page.title, page.main_text].filter(Boolean).join(". "),
     intent_text: intentText.trim() || null,
     project_id: projectId,
+    ...(intentInput && intentInputSchema.safeParse(intentInput).success
+      ? { intent_input: intentInput }
+      : {}),
   };
 }
