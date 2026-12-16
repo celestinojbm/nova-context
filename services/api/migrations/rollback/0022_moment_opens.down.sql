@@ -4,10 +4,14 @@
 --   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 --single-transaction \
 --     -f services/api/migrations/rollback/0022_moment_opens.down.sql
 --
--- Order: 1) deploy an API WITHOUT the open endpoint (it upserts into this
--- table; with the table gone the insert fails and the endpoint still answers
--- 204, but the log noise is avoidable), 2) run this file. 0022 is additive, so
--- this restores the exact pre-0022 schema. Only the open timestamps are lost.
+-- Order: 1) deploy the API from BEFORE 0022, one that never touches this
+-- table. Three files of the 0022 API do, and with the table gone:
+--   services/api/src/analytics.ts       the open endpoint's upsert fails
+--                                       (it still answers 204)
+--   services/api/src/routes-account.ts  the account export answers 500
+--   services/api/src/ops/alpha-bar.ts   the alpha-bar report fails
+-- 2) run this file. 0022 is additive, so this restores the exact pre-0022
+-- schema. Only the open timestamps are lost.
 
 -- Waits at most 3 s for its locks: dropping the foreign keys takes ACCESS
 -- EXCLUSIVE on context_moments and users (reads and writes wait) for a few

@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
+import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -154,4 +155,19 @@ describe.skipIf(!databaseUrl)("migration 0022 moment_opens: apply, roll back, re
     await db.query(`DELETE FROM users WHERE id = $1`, [userId]);
     expect((await db.query(`SELECT 1 FROM moment_opens`)).rowCount).toBe(0);
   }, 60_000);
+
+  it("its rollback header names every API file that reads or writes moment_opens", () => {
+    // Step 1 of the rollback is "deploy an API that never touches the table":
+    // a reader missing from that list (the account export once was) answers
+    // 500 after the rollback.
+    const src = fileURLToPath(new URL("../../src/", import.meta.url));
+    const users = (readdirSync(src, { recursive: true }) as string[])
+      .filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"))
+      .filter((f) => readFileSync(join(src, f), "utf8").includes("moment_opens"))
+      .map((f) => `services/api/src/${f.split(sep).join("/")}`)
+      .sort();
+    expect(users.length).toBeGreaterThan(0);
+    const header = readFileSync(DOWN, "utf8");
+    for (const f of users) expect(header).toContain(f);
+  });
 });
