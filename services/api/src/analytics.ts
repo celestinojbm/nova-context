@@ -106,4 +106,38 @@ export class Analytics {
         },
       );
   }
+
+  /**
+   * Use instrumentation (migration 0022, THEORY §6 falsification test):
+   * record that the user opened a moment's detail view, and whether the open
+   * came from a search result. Timestamps only. Same off-switch and
+   * never-rejects contract as `trackRetrievals`; the join re-checks
+   * ownership, so a foreign id is a no-op. `search_opened_at` keeps the FIRST
+   * open from search: a later browse open never clears it.
+   */
+  trackOpen(userId: string, momentId: string, source: MomentOpenSource): Promise<void> {
+    if (!this.enabled) return Promise.resolve();
+    return this.db
+      .query(
+        `INSERT INTO moment_opens (moment_id, user_id, search_opened_at)
+         SELECT m.id, m.user_id, CASE WHEN $3 = 'search' THEN now() END
+         FROM context_moments m
+         WHERE m.id = $2 AND m.user_id = $1
+         ON CONFLICT (moment_id) DO UPDATE
+           SET last_opened_at = now(),
+               search_opened_at = coalesce(moment_opens.search_opened_at,
+                                           EXCLUDED.search_opened_at)`,
+        [userId, momentId, source],
+      )
+      .then(
+        () => undefined,
+        () => {
+          /* dropped on error, by design */
+        },
+      );
+  }
 }
+
+/** Where the web detail view was opened from: a search result, or browsing. */
+export const MOMENT_OPEN_SOURCES = ["search", "browse"] as const;
+export type MomentOpenSource = (typeof MOMENT_OPEN_SOURCES)[number];

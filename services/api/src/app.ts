@@ -42,6 +42,7 @@ import { registerIngestStatusRoutes } from "./routes-ingest-status.js";
 import { registerOpsRoutes } from "./routes-ops.js";
 import { registerNamespaceRoutes } from "./routes-namespaces.js";
 import { registerMediaRoutes } from "./routes-media.js";
+import { registerMomentOpenRoutes } from "./routes-moment-opens.js";
 import { TesseractOcrEngine } from "./ocr.js";
 import { HttpNotionApiClient, type NotionApiClient } from "./integrations/notion-api.js";
 import { HttpNotionOAuthClient, type NotionOAuthClient } from "./integrations/notion-oauth.js";
@@ -771,6 +772,7 @@ export async function buildApp({
   });
   registerM4Routes(app, { db, analytics, media });
   registerProjectWriteRoutes(app, { db, intentRouter, redactionOn });
+  registerMomentOpenRoutes(app, { db, analytics });
 
   return app;
 }

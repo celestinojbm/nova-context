@@ -17,10 +17,14 @@ const passing: AlphaBarInputs = {
   captures_with_intent_actioned: 60,
   captures_with_intent_linked: 72,
   captures_with_intent_retrieved: 30,
+  captures_with_intent_opened: 24,
+  captures_with_intent_search_opened: 18,
   captures_without_intent: 80,
   captures_without_intent_actioned: 8,
   captures_without_intent_linked: 28,
   captures_without_intent_retrieved: 4,
+  captures_without_intent_opened: 8,
+  captures_without_intent_search_opened: 2,
 };
 
 describe("evaluateAlphaBar", () => {
@@ -81,10 +85,14 @@ describe("evaluateAlphaBar", () => {
       captures_with_intent_actioned: 0,
       captures_with_intent_linked: 0,
       captures_with_intent_retrieved: 0,
+      captures_with_intent_opened: 0,
+      captures_with_intent_search_opened: 0,
       captures_without_intent: 0,
       captures_without_intent_actioned: 0,
       captures_without_intent_linked: 0,
       captures_without_intent_retrieved: 0,
+      captures_without_intent_opened: 0,
+      captures_without_intent_search_opened: 0,
     });
     expect(bar.metrics.active_users).toMatchObject({ value: 0, status: "fail" });
     for (const key of [
@@ -98,24 +106,31 @@ describe("evaluateAlphaBar", () => {
     expect(bar.verdict).toBe("not_met");
     expect(bar.intent_split.with_intent.action_rate).toBeNull();
     expect(bar.intent_split.with_intent.retrieval_rate).toBeNull();
+    expect(bar.intent_split.with_intent.open_rate).toBeNull();
+    expect(bar.intent_split.without_intent.search_open_rate).toBeNull();
     expect(bar.intent_split.without_intent.linked_rate).toBeNull();
   });
 
-  it("splits action, linking and retrieval rates by intent utterance (THEORY §6)", () => {
+  it("splits action, linking, retrieval and open rates by intent utterance (THEORY §6)", () => {
     const bar = evaluateAlphaBar(passing);
     expect(bar.intent_split.with_intent).toEqual({
       captures: 120,
       action_rate: 0.5,
       linked_rate: 0.6,
       retrieval_rate: 0.25,
+      open_rate: 0.2,
+      search_open_rate: 0.15,
     });
     expect(bar.intent_split.without_intent).toEqual({
       captures: 80,
       action_rate: 0.1,
       linked_rate: 0.35,
       retrieval_rate: 0.05,
+      open_rate: 0.1,
+      search_open_rate: 0.025,
     });
     expect(bar.intent_split.retrieval).toEqual({ source: "text_search", top_k: 10 });
+    expect(bar.intent_split.opens).toEqual({ source: "web_detail_view" });
   });
 
   it("normalizes captures/user/week by the window length", () => {

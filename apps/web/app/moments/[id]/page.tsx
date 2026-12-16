@@ -61,6 +61,26 @@ async function deleteMoment(formData: FormData) {
   redirect("/");
 }
 
+/**
+ * Tell the API this moment was opened, and whether from a search result
+ * (`?from=search`, set by the search results list) or by browsing. It feeds
+ * the theory's falsification test (ops:report `intent_split`). Best effort:
+ * the page never waits on it to fail, and never shows its outcome. Re-renders
+ * after an edit on this page report again; the API keeps one row per moment.
+ */
+async function reportOpen(id: string, from: string | string[] | undefined): Promise<void> {
+  try {
+    await fetch(`${API_URL}/v1/context/moments/${id}/opens`, {
+      method: "POST",
+      cache: "no-store",
+      headers: { "content-type": "application/json", ...(await authHeaders()) },
+      body: JSON.stringify({ source: from === "search" ? "search" : "browse" }),
+    });
+  } catch {
+    /* instrumentation only */
+  }
+}
+
 function tagsOf(enrichment: unknown): string[] {
   const tags = (enrichment as { tags?: unknown } | null)?.tags;
   return Array.isArray(tags) ? tags.filter((t): t is string => typeof t === "string") : [];
@@ -68,11 +88,14 @@ function tagsOf(enrichment: unknown): string[] {
 
 export default async function MomentDetailPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ id: string }>;
+  searchParams: Promise<{ from?: string | string[] }>;
 }) {
   const { id } = await params;
   if (!UUID.test(id)) notFound();
+  const { from } = await searchParams;
 
   const [momentResult, projectsResult, historyResult] = await Promise.all([
     apiGet<ContextMomentWithMedia & { enrichment_meta?: EnrichmentMeta | null }>(
@@ -80,6 +103,7 @@ export default async function MomentDetailPage({
     ),
     apiGet<ListProjectsResponse>("/v1/projects"),
     apiGet<EnrichmentVersionsResponse>(`/v1/context/moments/${id}/enrichment/versions`),
+    reportOpen(id, from),
   ]);
   if (!momentResult.ok) {
     // The API answers 404 for missing AND for other users' moments alike.
