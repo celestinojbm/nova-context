@@ -222,8 +222,9 @@ export function promoteSlice(input: PromotionInput): PromotionResult {
   const url = safeUrl(metaFrame?.meta.url);
 
   const body = transcriptText(transcript);
-  // The bounded title, not the raw one: the ring does not cap meta.title, and
-  // a page title alone must not push the text over the cap and lose the save.
+  // The bounded title, not the raw one: the ring keeps titles up to 4096
+  // chars and promoted input need not come from the ring, so a page title
+  // alone must not push the text over the cap and lose the save.
   const extracted = [pageTitle, body].filter(Boolean).join("\n");
   if (extracted.length > PROMOTION_LIMITS.extractedTextChars) {
     return { ok: false, reason: "text_too_large" };
@@ -240,15 +241,23 @@ export function promoteSlice(input: PromotionInput): PromotionResult {
 
   const wall = (sessionMs: number) =>
     new Date(input.sessionStartedAtWallMs + (sessionMs - promoted.sessionStartedAt)).toISOString();
-  const qa = (input.qa ?? []).slice(-LIVE_LIMITS.maxQaExchanges);
+  // Q&A lands in the payload jsonb column, so it needs the same lone-surrogate
+  // repair as source_meta. Lengths are unchanged (one unit for one unit), so
+  // an overlong exchange is still refused by the schema check below.
+  const qa = (input.qa ?? []).slice(-LIVE_LIMITS.maxQaExchanges).map((x) =>
+    typeof x?.question === "string" && typeof x.answer === "string"
+      ? { ...x, question: wellFormed(x.question), answer: wellFormed(x.answer) }
+      : x,
+  );
 
   const request: CreateContextMomentRequest = {
     source_mode: "live_context",
     source_meta: {
       title,
       ...(url ? { url } : {}),
-      // Bounded like the title: the ring does not cap meta.app, and an
-      // overlong app name must not cost the user the whole save.
+      // Bounded like the title: promoted input need not come from the ring
+      // (which caps app at 256), and an overlong app name must not cost the
+      // user the whole save.
       app: bounded(
         metaFrame?.meta.app ?? frames[frames.length - 1]?.meta.app ?? "browser",
         PROMOTION_LIMITS.appChars,

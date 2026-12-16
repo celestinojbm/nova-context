@@ -502,6 +502,30 @@ describe("limits and metadata hygiene", () => {
     expect(liveSessionMetaSchema.safeParse(good.request.payload?.live_session).success).toBe(true);
   });
 
+  it("replaces lone surrogates in Q&A: payload is jsonb too, so they would fail the insert", () => {
+    // Same failure as source_meta: payload.live_session.qa lands in the
+    // payload jsonb column, and Postgres refuses the "\ud83d" escape.
+    const { promoted } = tenSeconds();
+    const at = new Date(WALL0).toISOString();
+    const res = promoteSlice({
+      promoted,
+      confirmed: true,
+      sessionStartedAtWallMs: WALL0,
+      qa: [
+        { question: "why \uD83D?", answer: "because \uDE00 and 😀", at },
+        { question: "fine 😀", answer: "ok", at },
+      ],
+    });
+    if (!res.ok) throw new Error(res.reason);
+    const qa = res.request.payload!.live_session!.qa;
+    expect(qa).toEqual([
+      { question: "why �?", answer: "because � and 😀", at },
+      { question: "fine 😀", answer: "ok", at },
+    ]);
+    expect(JSON.stringify(res.request.payload)).not.toMatch(/\\ud[89a-f][0-9a-f]{2}/i);
+    expect(liveSessionMetaSchema.safeParse(res.request.payload?.live_session).success).toBe(true);
+  });
+
   it("refuses what the API schema would reject (bad project id)", () => {
     const { promoted } = tenSeconds();
     const res = promoteSlice({ promoted, confirmed: true, sessionStartedAtWallMs: WALL0, projectId: "nope" });
