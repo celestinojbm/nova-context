@@ -526,6 +526,20 @@ describe("limits and metadata hygiene", () => {
     expect(liveSessionMetaSchema.safeParse(res.request.payload?.live_session).success).toBe(true);
   });
 
+  it("replaces lone surrogates in the note: the server copies it into intent_parsed (jsonb)", () => {
+    // The heuristic intent parser puts the note's first sentence in
+    // intent_parsed.summary, another jsonb column of the same INSERT.
+    const { promoted } = tenSeconds();
+    const res = promoteSlice({
+      promoted,
+      confirmed: true,
+      sessionStartedAtWallMs: WALL0,
+      note: "remember \uD83D this 😀",
+    });
+    if (!res.ok) throw new Error(res.reason);
+    expect(res.request.intent_text).toBe("remember \uFFFD this 😀");
+  });
+
   it("refuses what the API schema would reject (bad project id)", () => {
     const { promoted } = tenSeconds();
     const res = promoteSlice({ promoted, confirmed: true, sessionStartedAtWallMs: WALL0, projectId: "nope" });

@@ -143,9 +143,10 @@ function pickScreenshot(frames: PromotedFrame[]): string | null {
 }
 
 /**
- * Lone UTF-16 surrogates become U+FFFD. source_meta is stored as jsonb, and
- * Postgres rejects the `\ud83d`-style escape JSON.stringify writes for a
- * lone surrogate: the request would pass the schema and fail on insert.
+ * Lone UTF-16 surrogates become U+FFFD. source_meta, payload and
+ * intent_parsed are stored as jsonb, and Postgres rejects the `\ud83d`-style
+ * escape JSON.stringify writes for a lone surrogate: the request would pass
+ * the schema and fail on insert.
  */
 function wellFormed(s: string): string {
   return s.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
@@ -234,7 +235,10 @@ export function promoteSlice(input: PromotionInput): PromotionResult {
   if (!screenshot && !extracted && !url) {
     return { ok: false, reason: "empty_slice" };
   }
-  const note = input.note?.trim() ?? "";
+  // intent_text is a text column, but the server copies the note into
+  // intent_parsed (jsonb, e.g. summary), so a lone surrogate there would fail
+  // the insert just the same. Same repair; length unchanged.
+  const note = wellFormed(input.note?.trim() ?? "");
   if (note.length > PROMOTION_LIMITS.intentTextChars) {
     return { ok: false, reason: "text_too_large" };
   }
