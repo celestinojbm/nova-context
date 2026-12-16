@@ -576,6 +576,8 @@ describe("stop reasons beyond manual (CONTEXT_BUFFER.md §6)", () => {
     ["screen_lock", "screen_lock"],
     ["inactivity", "inactivity"],
     ["panic", "panic"],
+    // §3: "indicator failure is a purge trigger, not a cosmetic bug".
+    ["indicator_failure", "indicator_failure"],
   ] as const;
 
   for (const [reason, purge] of triggers) {
@@ -658,6 +660,7 @@ describe("stop reasons beyond manual (CONTEXT_BUFFER.md §6)", () => {
     expect(purgeReasonFor("screen_lock")).toBe("screen_lock");
     expect(purgeReasonFor("inactivity")).toBe("inactivity");
     expect(purgeReasonFor("panic")).toBe("panic");
+    expect(purgeReasonFor("indicator_failure")).toBe("indicator_failure");
   });
 });
 

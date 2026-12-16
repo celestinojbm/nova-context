@@ -109,6 +109,8 @@ export type PurgeReason =
   | "screen_lock"
   | "inactivity"
   | "panic"
+  /** CONTEXT_BUFFER.md §3: if the indicator cannot render, the buffer must not run. */
+  | "indicator_failure"
   | "watchdog";
 
 export type RingRejectReason =

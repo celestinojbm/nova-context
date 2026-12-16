@@ -522,6 +522,7 @@ describe("purge", () => {
     "screen_lock",
     "inactivity",
     "panic",
+    "indicator_failure",
     "watchdog",
   ] as const)("clears frames and transcript on %s", (reason) => {
     const ring = new ContextRing(T0);
