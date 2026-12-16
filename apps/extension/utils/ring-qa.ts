@@ -157,11 +157,17 @@ function tokens(text: string): string[] {
     .filter(Boolean);
 }
 
-/** Crude plural fold so "links" meets "link" and "reuniones" meets "reunion". */
+/**
+ * Crude plural fold, applied the same way to question and transcript: drop
+ * one final "s" (not "ss"), then one final "e". "links"/"link",
+ * "prices"/"price", "classes"/"class", "reuniones"/"reunion" and
+ * "clientes"/"cliente" each land on the same stem.
+ */
 function stem(token: string): string {
-  if (token.length > 4 && token.endsWith("es")) return token.slice(0, -2);
-  if (token.length > 3 && token.endsWith("s")) return token.slice(0, -1);
-  return token;
+  let t = token;
+  if (t.length > 3 && t.endsWith("s") && !t.endsWith("ss")) t = t.slice(0, -1);
+  if (t.length > 3 && t.endsWith("e")) t = t.slice(0, -1);
+  return t;
 }
 
 function isContentToken(t: string): boolean {
@@ -187,7 +193,9 @@ function analyzeQuestion(question: string): QuestionTerms {
 
 function matchCount(terms: Set<string>, text: string): number {
   if (terms.size === 0) return 0;
-  const have = new Set(tokens(text).map(stem));
+  // Stop words are dropped on this side too, or "notes" (stem "not") would
+  // match every "not" in the transcript.
+  const have = new Set(tokens(text).filter(isContentToken).map(stem));
   let n = 0;
   for (const t of terms) if (have.has(t)) n += 1;
   return n;
@@ -229,6 +237,41 @@ function seconds(ms: number): string {
   return `${Math.max(0, Math.round(ms / 1000))} s ago`;
 }
 
+/**
+ * Transcript text and page titles are untrusted (tab audio, any web page).
+ * Keep them on one line and turn square brackets into parentheses so they
+ * cannot open a new snippet line or forge a `[T2]` / `[F1]` label that
+ * points the model, and resolveCitations, at another source.
+ */
+function inert(text: string): string {
+  return text
+    .replace(/\s+/g, " ")
+    .replace(/\[/g, "(")
+    .replace(/\]/g, ")")
+    .trim();
+}
+
+/** At most `max` UTF-16 units, never cutting a surrogate pair in half. */
+function bounded(s: string, max: number): string {
+  if (s.length <= max) return s;
+  const last = s.charCodeAt(max - 1);
+  return s.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max);
+}
+
+/** The API's caps on the page fields (liveAnswerRequestSchema). */
+const API_TITLE_CHARS = 1_024;
+const API_URL_CHARS = 4_096;
+
+function apiUrl(raw: string | undefined): string | null {
+  if (!raw || raw.length > API_URL_CHARS) return null;
+  try {
+    new URL(raw);
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
 const CHANNEL_LABEL: Record<TranscriptSegment["channel"], string> = {
   user: "user mic",
   media: "tab audio",
@@ -246,7 +289,8 @@ interface Scored {
 function selectSegments(
   segments: TranscriptSegment[],
   q: QuestionTerms,
-  promotedAt: number,
+  /** Newest instant in view: the slice end if the user picked one, else promotedAt. */
+  anchorAt: number,
 ): { chosen: Scored[]; truncated: boolean } {
   const scored: Scored[] = segments.map((segment) => ({
     segment,
@@ -262,7 +306,7 @@ function selectSegments(
     const recent = scored
       .filter(
         (s) =>
-          !taken.has(s.segment) && promotedAt - s.segment.endMs < GROUNDED_QA.recencyWindowMs,
+          !taken.has(s.segment) && anchorAt - s.segment.endMs < GROUNDED_QA.recencyWindowMs,
       )
       .sort((a, b) => b.segment.endMs - a.segment.endMs);
     for (const s of recent) {
@@ -362,7 +406,11 @@ export function buildGroundedQuestion(input: GroundedQaInput): GroundedQaResult 
   }
 
   const q = analyzeQuestion(question);
-  const { chosen, truncated } = selectSegments(segments, q, promoted.promotedAt);
+  const { chosen, truncated } = selectSegments(
+    segments,
+    q,
+    slice ? slice.toMs : promoted.promotedAt,
+  );
   const { picked, skipped } = selectFrames(frames, chosen);
   if (chosen.length === 0 && picked.length === 0) {
     return { ok: false, reason: "insufficient_context", cause: "no_relevant_context" };
@@ -387,8 +435,8 @@ export function buildGroundedQuestion(input: GroundedQaInput): GroundedQaResult 
       ...(frame.meta.url !== undefined ? { url: frame.meta.url } : {}),
     });
     const page = [
-      frame.meta.title ? `"${frame.meta.title.slice(0, GROUNDED_QA.maxLabelChars)}"` : null,
-      frame.meta.url ? `(${frame.meta.url.slice(0, GROUNDED_QA.maxLabelChars)})` : null,
+      frame.meta.title ? `"${bounded(inert(frame.meta.title), GROUNDED_QA.maxLabelChars)}"` : null,
+      frame.meta.url ? `(${bounded(inert(frame.meta.url), GROUNDED_QA.maxLabelChars)})` : null,
     ]
       .filter(Boolean)
       .join(" ");
@@ -413,7 +461,7 @@ export function buildGroundedQuestion(input: GroundedQaInput): GroundedQaResult 
       matchedTerms: score,
     });
     snippets.push(
-      `[${id}] ${CHANNEL_LABEL[segment.channel]}, ${seconds(ago(segment.endMs))}, session ${clock(offset(segment.endMs))}: ${segment.text}`,
+      `[${id}] ${CHANNEL_LABEL[segment.channel]}, ${seconds(ago(segment.endMs))}, session ${clock(offset(segment.endMs))}: ${inert(segment.text)}`,
     );
   });
 
@@ -424,8 +472,12 @@ export function buildGroundedQuestion(input: GroundedQaInput): GroundedQaResult 
   const request: LiveAnswerRequest = {
     question,
     context: {
-      url: newestMeta?.frame.meta.url ?? null,
-      title: newestMeta?.frame.meta.title ?? null,
+      // Metadata, not evidence: a title the ring kept but the API caps is cut,
+      // a url the API would refuse is left out, instead of losing the question.
+      url: apiUrl(newestMeta?.frame.meta.url),
+      title: newestMeta?.frame.meta.title
+        ? bounded(newestMeta.frame.meta.title, API_TITLE_CHARS)
+        : null,
       frames: picked.map((p) => p.dataUrl),
       text_snippets: snippets,
       recent_qa: (input.recentQa ?? []).slice(-LIVE_LIMITS.maxQaExchanges),
