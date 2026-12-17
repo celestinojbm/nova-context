@@ -338,6 +338,53 @@ describe("pause: hidden tab and capture mode", () => {
     expect(h.sampler.offer(again, frame(1))).toMatchObject({ action: "keep", reason: "first" });
   });
 
+  it("drops a frame whose tab was hidden mid-flight even if it is visible again on return", () => {
+    const h = setup();
+    const id = expectCapture(h.sampler.tick());
+    h.at(100);
+    h.sampler.setTabVisible(false); // another tab may be on screen now
+    h.at(200);
+    h.sampler.setTabVisible(true);
+    h.at(300);
+    expect(h.sampler.offer(id, frame(1))).toEqual({ action: "drop", reason: "tab_hidden" });
+    // The taint belongs to that capture only: the next one is kept.
+    h.at(1_000);
+    const next = expectCapture(h.sampler.tick());
+    expect(h.sampler.offer(next, frame(1))).toMatchObject({ action: "keep", reason: "first" });
+  });
+
+  it("drops a frame that was in flight while text_only, even if frames are allowed again", () => {
+    const h = setup();
+    const id = expectCapture(h.sampler.tick());
+    h.sampler.setCaptureMode("text_only");
+    h.at(100);
+    h.sampler.setCaptureMode("full");
+    h.at(200);
+    expect(h.sampler.offer(id, frame(1))).toEqual({ action: "drop", reason: "frames_not_allowed" });
+    expect(h.sampler.stats().droppedOther).toBe(1);
+  });
+
+  it("reports frames_not_allowed when both happened mid-flight, in either order", () => {
+    for (const hideFirst of [true, false]) {
+      const h = setup();
+      const id = expectCapture(h.sampler.tick());
+      if (hideFirst) h.sampler.setTabVisible(false);
+      h.sampler.setCaptureMode("text_only");
+      if (!hideFirst) h.sampler.setTabVisible(false);
+      h.sampler.setTabVisible(true);
+      h.sampler.setCaptureMode("blurred");
+      expect(h.sampler.offer(id, frame(1))).toEqual({ action: "drop", reason: "frames_not_allowed" });
+    }
+  });
+
+  it("a mode change that keeps frames allowed does not drop the frame in flight", () => {
+    const h = setup();
+    const id = expectCapture(h.sampler.tick());
+    h.sampler.setCaptureMode("blurred");
+    h.sampler.setTabVisible(true);
+    expect(h.sampler.offer(id, frame(1))).toMatchObject({ action: "keep" });
+  });
+
   it("text_only wins over a hidden tab in the reported reason", () => {
     const h = setup({ captureMode: "text_only", tabVisible: false });
     expectSkip(h.sampler.tick(), "frames_not_allowed");

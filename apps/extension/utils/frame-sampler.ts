@@ -45,10 +45,11 @@
  * Pause. While the tab is hidden (`setTabVisible(false)`) or the capture
  * mode does not allow frames (`framesAllowed`, so "text_only"), nothing is
  * captured and the session clock keeps running. The state is also checked
- * when a capture comes back: a frame requested while the tab was visible
- * and returned after it was hidden may show a different tab, and one
- * returned after the mode went to "text_only" must not exist. Both are
- * dropped, never kept.
+ * for the whole flight of a capture: a frame requested while the tab was
+ * visible may show a different tab if the tab was hidden at any moment
+ * before it came back, and one in flight while the mode was "text_only"
+ * must not exist. Both are dropped, never kept, even if the tab is visible
+ * again or the mode allows frames again by the time the frame arrives.
  *
  * Duplicates. A frame whose signature equals the last KEPT frame is dropped
  * ("duplicate") so a static screen does not fill the ring with copies. The
@@ -202,6 +203,13 @@ export function frameSignature(frame: Uint8Array | string): string {
 interface InFlight {
   id: number;
   startedAt: number;
+  /**
+   * Set when the tab was hidden or frames were disallowed at some moment
+   * while this capture was in flight. A later return to a capturable state
+   * does not clear it: the frame may already show another tab, or have
+   * been taken while the user allowed no frames.
+   */
+  tainted: "tab_hidden" | "frames_not_allowed" | null;
 }
 
 function emptySkips(): Record<SkipReason, number> {
@@ -275,10 +283,12 @@ export class FrameSampler {
 
   setTabVisible(visible: boolean): void {
     this.tabVisible = visible;
+    if (!visible) this.taintInFlight("tab_hidden");
   }
 
   setCaptureMode(mode: CaptureMode): void {
     this.captureMode = mode;
+    if (!framesAllowed(mode)) this.taintInFlight("frames_not_allowed");
   }
 
   /** The session was ended by something else (live-session.ts). Terminal. */
@@ -310,7 +320,7 @@ export class FrameSampler {
     this.prune(now);
     this.calls.push(now);
     const id = this.nextCaptureId++;
-    this.inFlight = { id, startedAt: now };
+    this.inFlight = { id, startedAt: now, tainted: null };
     this.counters.captures += 1;
     // Fixed grid, no catch-up: if the tick is more than one interval late,
     // re-anchor on now instead of scheduling a burst of overdue frames.
@@ -328,6 +338,7 @@ export class FrameSampler {
     if (now >= this.startedAt + FRAME_SAMPLER.sessionMaxMs) return this.dropped("session_expired");
     if (!framesAllowed(this.captureMode)) return this.dropped("frames_not_allowed");
     if (!this.tabVisible) return this.dropped("tab_hidden");
+    if (inFlight.tainted) return this.dropped(inFlight.tainted);
     const empty = typeof frame === "string" ? frame.length === 0 : frame.byteLength === 0;
     if (empty) return this.dropped("empty_frame");
 
@@ -379,6 +390,13 @@ export class FrameSampler {
     if (this.inFlight && now - this.inFlight.startedAt >= this.inFlightTimeoutMs) {
       this.inFlight = null;
       this.counters.abandoned += 1;
+    }
+  }
+
+  private taintInFlight(reason: "tab_hidden" | "frames_not_allowed"): void {
+    // frames_not_allowed is the stronger reason (consent), so it wins.
+    if (this.inFlight && this.inFlight.tainted !== "frames_not_allowed") {
+      this.inFlight.tainted = reason;
     }
   }
 
