@@ -36,13 +36,32 @@ export function extractProjectHint(text: string): string | null {
   return null;
 }
 
+const SUMMARY_MAX = 140;
+const ELLIPSIS = "...";
+
+/**
+ * Corta a SUMMARY_MAX unidades UTF-16 con "..." sin partir un par surrogate
+ * (una mitad suelta hace que Postgres rechace el jsonb de intent_parsed) y,
+ * si hay un espacio en la mitad final del presupuesto, sin partir una palabra.
+ * `text` ya viene con el espacio colapsado a " ".
+ */
+function truncate(text: string): string {
+  if (text.length <= SUMMARY_MAX) return text;
+  let cut = SUMMARY_MAX - ELLIPSIS.length;
+  const last = text.charCodeAt(cut - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut -= 1;
+  if (text[cut] !== " ") {
+    const space = text.lastIndexOf(" ", cut - 1);
+    if (space >= cut / 2) cut = space;
+  }
+  return `${text.slice(0, cut).trimEnd()}${ELLIPSIS}`;
+}
+
 function summarize(text: string): string {
   const cleaned = text.replace(/\s+/g, " ").trim();
   if (!cleaned) return "Captured context";
   const firstSentence = cleaned.split(/(?<=[.!?])\s/)[0] ?? cleaned;
-  return firstSentence.length > 140
-    ? `${firstSentence.slice(0, 137)}...`
-    : firstSentence;
+  return truncate(firstSentence);
 }
 
 export class HeuristicIntentParser implements IntentProvider {
