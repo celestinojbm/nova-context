@@ -19,11 +19,21 @@
  * session-clock ms the slab started at. The slab must already have finished:
  * its end (start + sample count) cannot be in the future of the injected
  * clock. This module never decodes encoded audio and never sees a
- * MediaRecorder blob, so silence is a real RMS over linear PCM.
+ * MediaRecorder blob, so silence is a real RMS over linear PCM. A slab that
+ * starts before the end of audio already accepted in this session (a
+ * re-delivery, or an overlap of more than half a sample) is refused, across
+ * chunks too, so the same audio is never sent to ASR twice.
  *
  * Chunking. Slabs accumulate into one chunk until it is due: either
  * `maxChunkDurationMs` of session clock since the chunk opened, or the byte
- * cap (`maxChunkBytes`). A slab that would pass the cap is dropped whole,
+ * cap (`maxChunkBytes`). Each slab is written at its own offset on the
+ * session clock: a gap between slabs is filled with zeros, so sample `n` of
+ * a chunk is always `startMs + n / sampleRateHz` and the ASR offsets anchor
+ * where the speech really happened. The gap counts against the byte cap.
+ * The chunk lives in one buffer, grown by doubling up to the cap, so the
+ * memory held is the cap plus a constant, however small the slabs are (a
+ * list of one-sample slabs would cost ~200 bytes of V8 overhead each,
+ * ~34 MiB for a 320 KiB chunk). A slab that would pass the cap is dropped whole,
  * never clipped, and the chunk already buffered becomes due immediately so
  * audio is not held while later slabs are refused. Due chunks are offered
  * through `tick()`, mirroring frame-sampler: `send` (run ASR) or `skip`
@@ -45,7 +55,11 @@
  * is a secure surface or a denied origin. With either gate closed, or once
  * the session has stopped, expired, or been purged, no audio is buffered,
  * no chunk is sent, and no segment is produced: the module fails closed,
- * it does not buffer and filter later. Closing a gate, stopping, purging,
+ * it does not buffer and filter later. The gates apply to when the audio
+ * was captured, not only to when it is delivered: a slab that started
+ * before the gates last reopened is refused (`captured_while_gated`), so
+ * audio recorded during a pause or on a denied surface cannot slip in late
+ * after a resume. Closing a gate, stopping, purging,
  * or hitting the 30-minute cap discards the pending chunk immediately
  * (owned copies are zeroized) and cancels the live ASR request. A late
  * result for that request id is rejected with the reason that cancelled it.
@@ -60,7 +74,9 @@
  * segment; the rest of the batch is still ingested. Text longer than
  * `CONTEXT_RING.maxSegmentChars` is split into several TranscriptSegment
  * values, never cutting a UTF-16 surrogate pair, and the time span is
- * divided across the pieces in proportion to their length. Every accepted
+ * divided across the pieces in proportion to their length. Pieces are
+ * trimmed and a piece that is only whitespace is dropped, because the ring
+ * would refuse it as `empty_transcript`. Every accepted
  * segment is `channel: "media"`. Every stored string is its own copy
  * (`structuredClone`): a one-line result sliced from a much larger parent
  * must not keep that parent alive in V8.
@@ -125,6 +141,7 @@ export type SampleDropReason =
   | "before_session"
   | "outside_window"
   | "non_monotonic"
+  | "captured_while_gated"
   | "chunk_full";
 
 export type ChunkDropReason =
@@ -148,7 +165,10 @@ export type SampleAppendResult =
   | { action: "dropped"; reason: SampleDropReason };
 
 export interface PlannedChunk {
-  /** Owned concatenation of the slabs in this chunk, in arrival order. */
+  /**
+   * Owned PCM for [startMs, endMs]: the slabs at their own offsets, a gap
+   * between them as zeros. Sample n was captured at startMs + n / sampleRateHz.
+   */
   samples: Int16Array;
   sampleRateHz: number;
   /** Session-clock ms of the first sample. */
@@ -340,6 +360,12 @@ function cancelRank(reason: ChunkDropReason): number {
 
 type TerminalReason = "stopped" | "purged";
 
+/** Overlap below this is clock jitter, not a re-delivery. */
+const HALF_SAMPLE_MS = 500 / TAB_AUDIO_TRANSCRIPT.sampleRateHz;
+
+/** One second of mono PCM16. The buffer starts here and doubles up to the cap. */
+const INITIAL_BUFFER_SAMPLES = TAB_AUDIO_TRANSCRIPT.sampleRateHz;
+
 export class TabAudioTranscript {
   readonly startedAt: number;
   private readonly clock: () => number;
@@ -352,13 +378,20 @@ export class TabAudioTranscript {
   private terminal: TerminalReason | null = null;
   private lastNow: number;
 
+  private readonly maxChunkSamples: number;
   private chunkStartMs: number | null = null;
   private chunkEndMs = 0;
-  private chunkBytes = 0;
+  /** Samples written into `buffer`, gap padding included. */
+  private chunkSamples = 0;
   private sawVoice = false;
   /** Set when a slab was refused for size so the buffered chunk is sent without waiting out the cadence. */
   private flushForBytes = false;
-  private slabs: Int16Array[] = [];
+  /** The pending chunk. Null when nothing is buffered. Never longer than maxChunkSamples. */
+  private buffer: Int16Array | null = null;
+  /** End of the newest slab accepted this session. Earlier audio is a re-delivery. */
+  private acceptedUntilMs = Number.NEGATIVE_INFINITY;
+  /** Session-clock ms the gates last went from closed to open. Earlier audio was captured gated. */
+  private gatesOpenSinceMs: number;
 
   private inFlight: LiveRequest | null = null;
   /** The single most recently cancelled request. A late result for its id is rejected; older ids are stale. */
@@ -397,6 +430,8 @@ export class TabAudioTranscript {
       options.maxChunkBytes ?? TAB_AUDIO_TRANSCRIPT.defaultMaxChunkBytes,
       "maxChunkBytes",
     );
+    this.maxChunkSamples = Math.floor(this.maxChunkBytes / Int16Array.BYTES_PER_ELEMENT);
+    this.gatesOpenSinceMs = this.sessionActive && this.surfaceAllowed ? startedAt : Number.POSITIVE_INFINITY;
     this.requestTimeoutMs = positive(
       options.requestTimeoutMs ?? TAB_AUDIO_TRANSCRIPT.defaultRequestTimeoutMs,
       "requestTimeoutMs",
@@ -416,6 +451,7 @@ export class TabAudioTranscript {
       this.discardChunk();
       this.cancelInFlight("session_inactive");
     }
+    this.noteGates();
   }
 
   /** G5. A secure surface or a denied origin discards pending audio and cancels a live request. */
@@ -426,6 +462,16 @@ export class TabAudioTranscript {
     if (!allowed) {
       this.discardChunk();
       this.cancelInFlight("surface_denied");
+    }
+    this.noteGates();
+  }
+
+  /** Remember when both gates opened; audio captured before that instant is refused. */
+  private noteGates(): void {
+    if (this.gateReason()) {
+      this.gatesOpenSinceMs = Number.POSITIVE_INFINITY;
+    } else if (this.gatesOpenSinceMs === Number.POSITIVE_INFINITY) {
+      this.gatesOpenSinceMs = this.lastNow;
     }
   }
 
@@ -474,28 +520,41 @@ export class TabAudioTranscript {
     if (input.capturedAt > now || slabEndMs > now) {
       return { action: "dropped", reason: "outside_window" };
     }
-    if (this.chunkStartMs !== null && input.capturedAt < this.chunkEndMs) {
+    if (input.capturedAt < this.gatesOpenSinceMs) {
+      return { action: "dropped", reason: "captured_while_gated" };
+    }
+    if (input.capturedAt < this.acceptedUntilMs - HALF_SAMPLE_MS) {
       return { action: "dropped", reason: "non_monotonic" };
     }
 
-    const slabBytes = input.samples.byteLength;
-    if (this.chunkBytes + slabBytes > this.maxChunkBytes) {
+    // Where the slab lands on the chunk timeline. A gap is zero padding; an
+    // overlap of under half a sample is clock jitter and snaps to the end.
+    const offset =
+      this.chunkStartMs === null
+        ? 0
+        : Math.max(
+            this.chunkSamples,
+            Math.round(((input.capturedAt - this.chunkStartMs) * TAB_AUDIO_TRANSCRIPT.sampleRateHz) / 1000),
+          );
+    const needed = offset + input.samples.length;
+    if (needed > this.maxChunkSamples) {
       // A non-empty chunk is flushed on the next tick. An empty chunk cannot
       // accept an oversized slab at all: dropping it is the bound.
       if (this.chunkStartMs !== null) this.flushForBytes = true;
       return { action: "dropped", reason: "chunk_full" };
     }
 
-    const copy = new Int16Array(input.samples);
+    const buffer = this.reserve(needed);
+    buffer.set(input.samples, offset);
     if (this.chunkStartMs === null) this.chunkStartMs = input.capturedAt;
-    this.slabs.push(copy);
-    this.chunkBytes += slabBytes;
+    this.chunkSamples = needed;
     this.chunkEndMs = slabEndMs;
-    if (rms(copy) > this.silenceRmsThreshold) this.sawVoice = true;
+    this.acceptedUntilMs = slabEndMs;
+    if (rms(buffer.subarray(offset, needed)) > this.silenceRmsThreshold) this.sawVoice = true;
     return {
       action: "buffered",
       chunkMs: this.chunkEndMs - (this.chunkStartMs as number),
-      chunkBytes: this.chunkBytes,
+      chunkBytes: this.chunkSamples * Int16Array.BYTES_PER_ELEMENT,
     };
   }
 
@@ -527,7 +586,7 @@ export class TabAudioTranscript {
       return this.skipped({ reason: "empty", retryInMs: null, terminal: false });
     }
     const dueAt = this.chunkStartMs + this.maxChunkDurationMs;
-    const bytesDue = this.flushForBytes || this.chunkBytes >= this.maxChunkBytes;
+    const bytesDue = this.flushForBytes || this.chunkSamples >= this.maxChunkSamples;
     if (!bytesDue && now < dueAt) {
       return this.skipped({
         reason: "not_due",
@@ -618,7 +677,10 @@ export class TabAudioTranscript {
       request.startMs + raw.startMs,
       request.startMs + raw.endMs,
     );
+    // The ring trims and refuses a blank segment, so a piece that is only
+    // whitespace (a long run of spaces cut at the cap) is dropped here.
     const segments: TranscriptSegment[] = parts
+      .map((part) => ({ ...part, text: part.text.trim() }))
       .filter((part) => part.text.length > 0)
       .map((part) => ({
         text: ownedString(part.text),
@@ -706,21 +768,36 @@ export class TabAudioTranscript {
     return null;
   }
 
-  private concatChunk(): Int16Array {
-    const out = new Int16Array(this.chunkBytes / 2);
-    let offset = 0;
-    for (const slab of this.slabs) {
-      out.set(slab, offset);
-      offset += slab.length;
+  /**
+   * The chunk buffer, with room for at least `samples`. Grows by doubling up
+   * to maxChunkSamples; the old buffer is zeroized. New storage is zero, which
+   * is the padding for a gap between slabs.
+   */
+  private reserve(samples: number): Int16Array {
+    const current = this.buffer;
+    if (current && current.length >= samples) return current;
+    const grown = Math.min(
+      this.maxChunkSamples,
+      Math.max(samples, current ? current.length * 2 : INITIAL_BUFFER_SAMPLES),
+    );
+    const next = new Int16Array(grown);
+    if (current) {
+      next.set(current.subarray(0, this.chunkSamples));
+      current.fill(0);
     }
-    return out;
+    this.buffer = next;
+    return next;
+  }
+
+  private concatChunk(): Int16Array {
+    return (this.buffer as Int16Array).slice(0, this.chunkSamples);
   }
 
   /** Zeroize and drop whatever PCM this module owns. Idempotent. */
   private discardChunk(): void {
-    for (const slab of this.slabs) slab.fill(0);
-    this.slabs = [];
-    this.chunkBytes = 0;
+    this.buffer?.fill(0);
+    this.buffer = null;
+    this.chunkSamples = 0;
     this.chunkStartMs = null;
     this.chunkEndMs = 0;
     this.sawVoice = false;

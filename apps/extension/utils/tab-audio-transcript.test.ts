@@ -161,18 +161,56 @@ describe("cadence and chunk bounds", () => {
     expectSkip(h.planner.tick(), "empty");
   });
 
-  it("concatenates slabs in arrival order and keeps a gap out of the samples", () => {
+  it("places each slab at its own offset and pads a gap with zeros, so samples match the clock", () => {
     const h = setup({ maxChunkDurationMs: 1_000 });
     h.at(500);
     expect(h.planner.offerSamples(voice(100, T0, 1_000)).action).toBe("buffered");
-    expect(h.planner.offerSamples(voice(100, T0 + 400, 2_000)).action).toBe("buffered");
+    expect(h.planner.offerSamples(voice(100, T0 + 400, 2_000))).toEqual({
+      action: "buffered",
+      chunkMs: 500,
+      chunkBytes: 500 * 16 * 2,
+    });
     h.at(1_000);
     const sent = expectSend(h.planner.tick());
     expect(sent.chunk.startMs).toBe(T0);
     expect(sent.chunk.endMs).toBe(T0 + 500);
-    expect(sent.chunk.samples.length).toBe(2 * 1_600);
+    // 500 ms of PCM for 500 ms of clock: sample n is at startMs + n / 16.
+    expect(sent.chunk.samples.length).toBe(500 * 16);
     expect(sent.chunk.samples[0]).toBe(1_000);
-    expect(sent.chunk.samples[1_600]).toBe(2_000);
+    expect(sent.chunk.samples[1_599]).toBe(1_000);
+    expect(sent.chunk.samples[1_600]).toBe(0);
+    expect(sent.chunk.samples[6_399]).toBe(0);
+    expect(sent.chunk.samples[6_400]).toBe(2_000);
+    expect(sent.chunk.samples[7_999]).toBe(2_000);
+  });
+
+  it("anchors speech after a gap where it was captured, not where it would sit without the gap", () => {
+    const h = setup({ maxChunkDurationMs: 1_000 });
+    h.at(500);
+    h.planner.offerSamples(quiet(100, T0));
+    h.planner.offerSamples(voice(100, T0 + 400));
+    h.at(1_000);
+    const sent = expectSend(h.planner.tick());
+    // ASR reports the speech at its offset inside the PCM it was given.
+    const firstVoiced = sent.chunk.samples.findIndex((v) => v !== 0);
+    const offsetMs = (firstVoiced / RATE) * 1000;
+    const result = expectIngested(
+      h.planner.offer(sent.requestId, [{ text: "hola", startMs: offsetMs, endMs: offsetMs + 100 }]),
+    );
+    expect(result.segments[0]).toMatchObject({ startMs: T0 + 400, endMs: T0 + 500 });
+  });
+
+  it("counts a gap against the byte cap", () => {
+    // 1 600 bytes = 800 samples = 50 ms.
+    const h = setup({ maxChunkBytes: 1_600, maxChunkDurationMs: 1_000 });
+    h.at(500);
+    expect(h.planner.offerSamples(voice(10, T0)).action).toBe("buffered");
+    // 10 ms of audio after a 40 ms gap is 60 ms of timeline: over the cap.
+    expect(h.planner.offerSamples(voice(10, T0 + 50))).toEqual({ action: "dropped", reason: "chunk_full" });
+    // A 30 ms gap fits exactly.
+    expect(h.planner.offerSamples(voice(10, T0 + 40)).action).toBe("buffered");
+    const sent = expectSend(h.planner.tick());
+    expect(sent.chunk.samples.length).toBe(800);
   });
 
   it("drops silence without an ASR request, then sends the next voiced chunk", () => {
@@ -434,6 +472,44 @@ describe("privacy gates G1 and G5", () => {
     expectSkip(h.planner.tick(), "empty");
   });
 
+  it("refuses audio captured during a pause even when it is delivered after the resume", () => {
+    const h = setup({ maxChunkDurationMs: 1_000 });
+    h.at(1_000);
+    h.planner.setSessionActive(false);
+    h.at(3_000);
+    h.planner.setSessionActive(true);
+    // Captured 1.5 s to 2.5 s, entirely inside the pause, delivered late.
+    expect(h.planner.offerSamples(voice(1_000, T0 + 1_500))).toEqual({
+      action: "dropped",
+      reason: "captured_while_gated",
+    });
+    // A slab that straddles the resume is refused whole: it holds paused audio.
+    expect(h.planner.offerSamples(voice(100, T0 + 2_950)).action).toBe("dropped");
+    h.at(3_200);
+    expect(h.planner.offerSamples(voice(200, T0 + 3_000)).action).toBe("buffered");
+  });
+
+  it("refuses audio captured on a denied surface even when it is delivered after the surface is allowed", () => {
+    const h = setup({ surfaceAllowed: false, maxChunkDurationMs: 1_000 });
+    h.at(2_000);
+    h.planner.setSurfaceAllowed(true);
+    expect(h.planner.offerSamples(voice(500, T0 + 500))).toEqual({
+      action: "dropped",
+      reason: "captured_while_gated",
+    });
+    // Both gates must be open: reopening one while the other is closed does not count.
+    h.at(3_000);
+    h.planner.setSessionActive(false);
+    h.at(4_000);
+    h.planner.setSurfaceAllowed(false);
+    h.planner.setSessionActive(true);
+    h.at(5_000);
+    h.planner.setSurfaceAllowed(true);
+    expect(h.planner.offerSamples(voice(500, T0 + 4_200)).action).toBe("dropped");
+    h.at(5_500);
+    expect(h.planner.offerSamples(voice(500, T0 + 5_000)).action).toBe("buffered");
+  });
+
   it("does not block the resumed session on the cancelled request", () => {
     const h = setup({ maxChunkDurationMs: 100, requestTimeoutMs: 60_000 });
     h.at(100);
@@ -639,6 +715,33 @@ describe("sample rejection", () => {
     expect(sent.chunk.samples.length).toBe(1_600);
   });
 
+  it("refuses audio already sent in an earlier chunk, so ASR never hears it twice", () => {
+    const h = setup({ maxChunkDurationMs: 1_000 });
+    h.at(1_000);
+    h.planner.offerSamples(voice(1_000, T0));
+    expectSend(h.planner.tick());
+    expect(h.planner.offerSamples(voice(500, T0 + 200))).toEqual({
+      action: "dropped",
+      reason: "non_monotonic",
+    });
+    expect(h.planner.offerSamples(voice(0.5, T0 + 999.5)).action).toBe("dropped");
+    expectSkip(h.planner.tick(), "in_flight");
+    h.at(1_500);
+    expect(h.planner.offerSamples(voice(500, T0 + 1_000)).action).toBe("buffered");
+  });
+
+  it("treats an overlap under half a sample as jitter and snaps the slab to the end", () => {
+    const h = setup({ maxChunkDurationMs: 1_000 });
+    h.at(1_000);
+    h.planner.offerSamples(voice(100, T0, 1_000));
+    // 0.02 ms early is under half a sample (0.03125 ms).
+    expect(h.planner.offerSamples(voice(100, T0 + 100 - 0.02, 2_000)).action).toBe("buffered");
+    const sent = expectSend(h.planner.tick());
+    expect(sent.chunk.samples.length).toBe(3_200);
+    expect(sent.chunk.samples[1_599]).toBe(1_000);
+    expect(sent.chunk.samples[1_600]).toBe(2_000);
+  });
+
   it("copies samples, so a later edit of the caller buffer is not what ASR would see", () => {
     const h = setup({ maxChunkDurationMs: 100 });
     const samples = pcm(100, 4_000);
@@ -755,6 +858,21 @@ describe("ASR segments into the ring", () => {
     }
   });
 
+  it("drops a piece that is only whitespace, so every returned segment is one the ring accepts", () => {
+    const ring = new ContextRing(T0);
+    const h = setup({ maxChunkDurationMs: 1_000 });
+    h.at(1_000);
+    h.planner.offerSamples(voice(1_000, T0));
+    const id = expectSend(h.planner.tick()).requestId;
+    const text = `a${" ".repeat(5_000)}b`;
+    const result = expectIngested(h.planner.offer(id, [{ text, startMs: 0, endMs: 1_000 }]));
+    expect(result.segments.map((s) => s.text)).toEqual(["a", "b"]);
+    expect(result.rejected).toEqual([]);
+    for (const segment of result.segments) {
+      expect(ring.pushTranscript(segment, h.now())).toEqual({ accepted: true });
+    }
+  });
+
   it("splits a long ascii segment into ring-sized pieces whose clock spans add up", () => {
     const max = CONTEXT_RING.maxSegmentChars;
     const text = "x".repeat(max * 2 + 10);
@@ -858,6 +976,39 @@ describe("owned memory", () => {
       held.planner.purge();
     }
     expect(heapAfterGc() - afterDrop).toBeLessThan(1_000_000);
+  });
+});
+
+describe("chunk memory", () => {
+  it("one-sample slabs up to the cap hold about the cap, not V8 overhead per slab", () => {
+    try {
+      setFlagsFromString("--expose-gc");
+    } catch {
+      // Already exposed.
+    }
+    const gc = runInNewContext("gc") as () => void;
+    const held = (): number => {
+      gc();
+      gc();
+      const m = process.memoryUsage();
+      return m.heapUsed + m.arrayBuffers;
+    };
+    // A plain clock: vi.fn would keep every one of the 163 840 calls in its history.
+    let t = T0;
+    const planner = new TabAudioTranscript({ clock: () => t, maxChunkDurationMs: 600_000 });
+    t = T0 + 100_000;
+    const before = held();
+    const capSamples = TAB_AUDIO_TRANSCRIPT.defaultMaxChunkBytes / 2;
+    let buffered = 0;
+    for (let i = 0; i < capSamples; i++) {
+      const r = planner.offerSamples({ samples: new Int16Array([4_000]), capturedAt: T0 + i / 16 });
+      if (r.action === "buffered") buffered += 1;
+    }
+    expect(buffered).toBe(capSamples);
+    // A list of 163 840 one-sample Int16Arrays costs ~34 MiB; one buffer is 320 KiB.
+    expect(held() - before).toBeLessThan(2 * 1024 * 1024);
+    const sent = expectSend(planner.tick());
+    expect(sent.chunk.samples.length).toBe(capSamples);
   });
 });
 
