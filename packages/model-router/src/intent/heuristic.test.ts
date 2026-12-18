@@ -80,6 +80,40 @@ describe("HeuristicIntentParser (golden fixtures)", () => {
     expect(intent.summary.length).toBeLessThanOrEqual(140);
   });
 
+  // Una mitad de un par surrogate sola hace que Postgres rechace el jsonb de
+  // intent_parsed ("Unicode low surrogate must follow a high surrogate") y el
+  // INSERT de la captura falla entero.
+  const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+  it("never splits a surrogate pair when truncating", async () => {
+    // El emoji ocupa las unidades 136 y 137: slice(0, 137) lo partía.
+    const text = `${"a".repeat(136)}😀${"b".repeat(40)}`;
+    const intent = await parser.parseIntent({ text });
+    expect(intent.summary.length).toBeLessThanOrEqual(140);
+    expect(intent.summary).not.toMatch(LONE_SURROGATE);
+    expect(intent.summary.endsWith("...")).toBe(true);
+  });
+
+  it("truncates at a word boundary instead of mid-word", async () => {
+    const text = "the enterprise pricing tiers breakdown ".repeat(6).trim();
+    const intent = await parser.parseIntent({ text });
+    expect(intent.summary.length).toBeLessThanOrEqual(140);
+    expect(intent.summary.endsWith("...")).toBe(true);
+    const kept = intent.summary.slice(0, -3);
+    expect(kept).not.toMatch(/\s$/);
+    expect(text.startsWith(kept)).toBe(true);
+    // Lo que sigue en el original es un espacio: la última palabra está entera.
+    expect(text[kept.length]).toBe(" ");
+  });
+
+  it("still truncates a single overlong word without splitting surrogates", async () => {
+    const text = "😀".repeat(100);
+    const intent = await parser.parseIntent({ text });
+    expect(intent.summary.length).toBeLessThanOrEqual(140);
+    expect(intent.summary.length).toBeGreaterThan(100);
+    expect(intent.summary).not.toMatch(LONE_SURROGATE);
+  });
+
   it("handles empty text without throwing", async () => {
     const intent = await parser.parseIntent({ text: "" });
     expect(intent.action_type).toBe("unknown");
