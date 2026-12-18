@@ -1,5 +1,6 @@
 import type pg from "pg";
 import { computeAlphaBar, type AlphaBar } from "./alpha-bar.js";
+import { computeOnboarding, type Onboarding } from "./onboarding.js";
 
 /**
  * M13 alpha usage report — the real-world feedback loop, aggregated.
@@ -41,6 +42,8 @@ export interface AlphaReport {
   feedback_by_category: Record<string, number>;
   /** ROADMAP Horizon-2 success metrics, same window; see ops/alpha-bar.ts. */
   alpha_bar: AlphaBar;
+  /** ROADMAP Horizon-2 deliverable "first capture in under 5 min"; see ops/onboarding.ts. */
+  onboarding: Onboarding;
   warnings: string[];
   generated_at: string;
 }
@@ -97,6 +100,10 @@ export async function runAlphaReport(
   );
 
   const alphaBar = await computeAlphaBar(db, {
+    days,
+    includeSynthetic: opts.includeSynthetic ?? false,
+  });
+  const onboarding = await computeOnboarding(db, {
     days,
     includeSynthetic: opts.includeSynthetic ?? false,
   });
@@ -163,6 +170,7 @@ export async function runAlphaReport(
       feedbackByCategory.rows.map((r) => [r.category, Number(r.n)]),
     ),
     alpha_bar: alphaBar,
+    onboarding,
     warnings,
     generated_at: new Date().toISOString(),
   };
