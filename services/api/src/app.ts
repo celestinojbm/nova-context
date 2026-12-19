@@ -677,12 +677,19 @@ export async function buildApp({
     if (!parsed.success) {
       return reply.code(400).send({ error: "invalid_request" });
     }
-    const { limit, before, project_id, link } = parsed.data;
+    const { limit, before, before_id, project_id, link } = parsed.data;
     const userId = requireAuth(req).userId;
 
     const conditions = ["user_id = $1"];
     const params: unknown[] = [userId];
-    if (before) {
+    if (before && before_id) {
+      // Keyset sobre (captured_at, id): captured_at NO es único (DEFAULT now()
+      // es la hora de inicio de la transacción) y guarda microsegundos.
+      params.push(before, before_id);
+      conditions.push(
+        `(captured_at, id) < ($${params.length - 1}::timestamptz, $${params.length}::uuid)`,
+      );
+    } else if (before) {
       params.push(before);
       conditions.push(`captured_at < $${params.length}`);
     }
@@ -694,20 +701,27 @@ export async function buildApp({
     } else if (link === "linked") {
       conditions.push("project_id IS NOT NULL");
     }
-    params.push(limit);
+    // Una fila de más solo para saber si hay página siguiente: la última
+    // página nunca anuncia un cursor que lleve a una página vacía.
+    params.push(limit + 1);
 
-    const { rows } = await db.query<MomentRow>(
-      `SELECT ${MOMENT_COLUMNS}
+    const { rows } = await db.query<MomentRow & { cursor_at: string }>(
+      `SELECT ${MOMENT_COLUMNS},
+              to_char(captured_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at
        FROM context_moments
        WHERE ${conditions.join(" AND ")}
-       ORDER BY captured_at DESC
+       ORDER BY captured_at DESC, id DESC
        LIMIT $${params.length}`,
       params,
     );
-    const items = await attachEnrichmentMeta(await attachMedia(rows.map(rowToMoment)));
+    const page = rows.slice(0, limit);
+    const last = rows.length > limit ? page[page.length - 1]! : null;
+    const items = await attachEnrichmentMeta(await attachMedia(page.map(rowToMoment)));
     const response: ListContextMomentsResponse = {
       items,
-      next_before: items.length === limit ? items[items.length - 1]!.captured_at : null,
+      // toISOString() trunca a milisegundos; el cursor necesita el valor exacto.
+      next_before: last ? last.cursor_at : null,
+      next_before_id: last ? last.id : null,
     };
     return response;
   });

@@ -38,16 +38,19 @@ async function linkMoment(formData: FormData) {
 export default async function TimelinePage({
   searchParams,
 }: {
-  searchParams: Promise<{ q?: string; project?: string }>;
+  searchParams: Promise<{ q?: string; project?: string; before?: string; before_id?: string }>;
 }) {
-  const { q, project } = await searchParams;
+  const { q, project, before, before_id } = await searchParams;
   const query = q?.trim() || null;
   const projectFilter = project?.trim() || "";
   const link = projectFilter === "unlinked" ? "unlinked" : null;
-  const projectId =
-    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(projectFilter)
-      ? projectFilter
-      : null;
+  const isUuid = (v: string) =>
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+  const projectId = isUuid(projectFilter) ? projectFilter : null;
+  // Cursor del listado (no de la búsqueda): el par que devolvió la página
+  // anterior. Incompleto o malformado = primera página, no un error.
+  const cursor =
+    !query && before && before_id && isUuid(before_id) ? { before, before_id } : null;
 
   const projectsResult = await apiGet<ListProjectsResponse>("/v1/projects");
   if (!projectsResult.ok) return <div className="error-banner">{projectsResult.message}</div>;
@@ -58,6 +61,14 @@ export default async function TimelinePage({
     ListContextMomentsResponse["items"][number] & { score?: number; match?: string }
   >;
   let legsNote: string | null = null;
+  let olderHref: string | null = null;
+  // Los enlaces de página conservan el filtro de proyecto/vínculo.
+  const filterParams = (): URLSearchParams => {
+    const p = new URLSearchParams();
+    if (projectId) p.set("project", projectId);
+    else if (link) p.set("project", link);
+    return p;
+  };
 
   if (query) {
     const result = await apiPost<MemorySearchResponse>("/v1/memory/search", {
@@ -75,12 +86,25 @@ export default async function TimelinePage({
     const params = new URLSearchParams({ limit: "50" });
     if (projectId) params.set("project_id", projectId);
     if (link) params.set("link", link);
+    if (cursor) {
+      params.set("before", cursor.before);
+      params.set("before_id", cursor.before_id);
+    }
     const result = await apiGet<ListContextMomentsResponse>(
       `/v1/context/moments?${params.toString()}`,
     );
     if (!result.ok) return <div className="error-banner">{result.message}</div>;
     items = result.data.items;
+    const { next_before, next_before_id } = result.data;
+    if (next_before && next_before_id) {
+      const p = filterParams();
+      p.set("before", next_before);
+      p.set("before_id", next_before_id);
+      olderHref = `/?${p.toString()}`;
+    }
   }
+  const newestQs = filterParams().toString();
+  const newestHref = newestQs ? `/?${newestQs}` : "/";
 
   return (
     <>
@@ -107,6 +131,10 @@ export default async function TimelinePage({
         <div className="empty">
           {query ? (
             <p>No moments match “{query}”.</p>
+          ) : cursor ? (
+            <p>
+              No older moments. <a href={newestHref}>Back to newest</a>
+            </p>
           ) : (
             <>
               <p>No context moments yet.</p>
@@ -121,7 +149,11 @@ export default async function TimelinePage({
         <>
           <p className="muted">
             {items.length} moment{items.length === 1 ? "" : "s"}
-            {query ? ` matching “${query}” · ${legsNote}` : ", newest first"}
+            {query
+              ? ` matching “${query}” · ${legsNote}`
+              : cursor
+                ? ", older page"
+                : ", newest first"}
           </p>
           {items.map((m) => {
             // M8: media pipeline refs first; legacy pre-backfill moments may
@@ -246,6 +278,12 @@ export default async function TimelinePage({
               </article>
             );
           })}
+          {(cursor || olderHref) && (
+            <nav className="pager" aria-label="Timeline pages">
+              {cursor ? <a href={newestHref}>← Newest</a> : <span />}
+              {olderHref && <a href={olderHref}>Older moments →</a>}
+            </nav>
+          )}
         </>
       )}
     </>
