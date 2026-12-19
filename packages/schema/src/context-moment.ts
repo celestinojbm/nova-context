@@ -250,9 +250,16 @@ export type CreateContextMomentResponse = z.infer<
   typeof createContextMomentResponseSchema
 >;
 
+/**
+ * Cursor de la página siguiente: el par (`next_before`, `next_before_id`) de
+ * la última captura devuelta, con `next_before` a precisión de microsegundos
+ * (la de Postgres). Ambos null cuando no hay más páginas. Se reenvían tal
+ * cual como `before` / `before_id`.
+ */
 export const listContextMomentsResponseSchema = z.object({
   items: z.array(contextMomentSchema),
   next_before: z.string().datetime({ offset: true }).nullable(),
+  next_before_id: z.string().uuid().nullable(),
 });
 export type ListContextMomentsResponse = z.infer<
   typeof listContextMomentsResponseSchema
@@ -271,11 +278,22 @@ export const listMomentsQuerySchema = z
   .object({
     limit: z.coerce.number().int().min(1).max(100).default(50),
     before: z.string().datetime({ offset: true }).optional(),
+    /**
+     * Desempate del cursor. Con `before`, devuelve las capturas estrictamente
+     * anteriores a (before, before_id) en el orden (captured_at DESC, id DESC):
+     * dos capturas con el mismo instante no se saltan. Sin `before_id`,
+     * `before` conserva su sentido histórico (captured_at < before).
+     */
+    before_id: z.string().uuid().optional(),
     project_id: z.string().uuid().optional(),
     link: momentLinkFilterSchema.optional(),
   })
   .refine((v) => !(v.project_id && v.link), {
     message: "project_id and link are mutually exclusive",
     path: ["link"],
+  })
+  .refine((v) => !v.before_id || v.before, {
+    message: "before_id requires before",
+    path: ["before_id"],
   });
 export type ListMomentsQuery = z.infer<typeof listMomentsQuerySchema>;

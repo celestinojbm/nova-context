@@ -32,6 +32,16 @@ describe("listMomentsQuerySchema", () => {
     expect(listMomentsQuerySchema.safeParse({ limit: "0" }).success).toBe(false);
     expect(listMomentsQuerySchema.safeParse({ limit: "101" }).success).toBe(false);
   });
+
+  it("cursor: before_id exige before, y before acepta microsegundos", () => {
+    const before = "2026-03-01T10:00:00.123456Z";
+    const parsed = listMomentsQuerySchema.parse({ before, before_id: projectId });
+    expect(parsed.before).toBe(before);
+    expect(parsed.before_id).toBe(projectId);
+    expect(listMomentsQuerySchema.parse({ before }).before_id).toBeUndefined();
+    expect(listMomentsQuerySchema.safeParse({ before_id: projectId }).success).toBe(false);
+    expect(listMomentsQuerySchema.safeParse({ before, before_id: "nope" }).success).toBe(false);
+  });
 });
 
 describe("memorySearchRequestSchema link", () => {
