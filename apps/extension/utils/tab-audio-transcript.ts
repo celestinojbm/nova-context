@@ -71,7 +71,13 @@
  * and `endMs` are offsets from the chunk's own start, and anchors them on
  * the session clock by adding the chunk start. A span outside the chunk,
  * a non-finite span, an end before a start, or empty text is rejected per
- * segment; the rest of the batch is still ingested. Text longer than
+ * segment; the rest of the batch is still ingested. One overrun is
+ * tolerated: ASR engines round timestamps to their own frame grid (Whisper
+ * reports in 20 ms steps), so the last segment often ends a little past the
+ * audio it was given. An `endMs` up to `asrEndToleranceMs` past the chunk
+ * is clamped to the chunk end and counted in `segmentsClamped`; the start
+ * still has to fall inside the chunk, and a larger overrun (a hallucinated
+ * tail over padding) is still `invalid_span`. Text longer than
  * `CONTEXT_RING.maxSegmentChars` is split into several TranscriptSegment
  * values, never cutting a UTF-16 surrogate pair, and the time span is
  * divided across the pieces in proportion to their length. Pieces are
@@ -114,6 +120,12 @@ export const TAB_AUDIO_TRANSCRIPT = {
   defaultRequestTimeoutMs: 10_000,
   /** RMS of the int16 range, 0 to 32767. At or below this, a slab is silence. */
   defaultSilenceRmsThreshold: 300,
+  /**
+   * An ASR `endMs` this far past the chunk is clamped to the chunk end, not
+   * rejected. Covers frame-grid rounding (Whisper: 20 ms) with margin; a
+   * larger overrun is a timestamp the audio cannot back, so it stays invalid.
+   */
+  defaultAsrEndToleranceMs: 250,
   /** Same cap the ring enforces. A longer ASR segment is split, not dropped. */
   maxSegmentChars: CONTEXT_RING.maxSegmentChars,
   /** Tab audio only ever lands on this channel. */
@@ -215,6 +227,8 @@ export interface TabAudioTranscriptStats {
   segmentsAccepted: number;
   /** ASR segments that produced nothing (empty or an invalid span). */
   segmentsRejected: number;
+  /** ASR segments accepted after their endMs was clamped back to the chunk end. */
+  segmentsClamped: number;
   /** Most recent fail() message or the timeout marker. Sticky until the next error. */
   lastError: string | null;
   skips: Record<ChunkSkipReason, number>;
@@ -232,6 +246,8 @@ export interface TabAudioTranscriptOptions {
   maxChunkBytes?: number;
   requestTimeoutMs?: number;
   silenceRmsThreshold?: number;
+  /** How far past the chunk an ASR endMs may run and still be clamped. 0 disables the tolerance. */
+  asrEndToleranceMs?: number;
 }
 
 function emptySkips(): Record<ChunkSkipReason, number> {
@@ -373,6 +389,7 @@ export class TabAudioTranscript {
   private readonly maxChunkBytes: number;
   private readonly requestTimeoutMs: number;
   private readonly silenceRmsThreshold: number;
+  private readonly asrEndToleranceMs: number;
   private sessionActive: boolean;
   private surfaceAllowed: boolean;
   private terminal: TerminalReason | null = null;
@@ -404,6 +421,7 @@ export class TabAudioTranscript {
     chunksAbandoned: 0,
     segmentsAccepted: 0,
     segmentsRejected: 0,
+    segmentsClamped: 0,
   };
   private lastError: string | null = null;
   private skipCounters = emptySkips();
@@ -439,6 +457,10 @@ export class TabAudioTranscript {
     this.silenceRmsThreshold = nonNegative(
       options.silenceRmsThreshold ?? TAB_AUDIO_TRANSCRIPT.defaultSilenceRmsThreshold,
       "silenceRmsThreshold",
+    );
+    this.asrEndToleranceMs = nonNegative(
+      options.asrEndToleranceMs ?? TAB_AUDIO_TRANSCRIPT.defaultAsrEndToleranceMs,
+      "asrEndToleranceMs",
     );
   }
 
@@ -630,8 +652,12 @@ export class TabAudioTranscript {
     const rejected: Array<{ index: number; reason: SegmentRejectReason }> = [];
     segments.forEach((raw, index) => {
       const result = this.normalizeSegment(raw, settled.request);
-      if (result.ok) accepted.push(...result.segments);
-      else rejected.push({ index, reason: result.reason });
+      if (result.ok) {
+        accepted.push(...result.segments);
+        if (result.clamped) this.counters.segmentsClamped += 1;
+      } else {
+        rejected.push({ index, reason: result.reason });
+      }
     });
     this.counters.segmentsAccepted += accepted.length;
     this.counters.segmentsRejected += rejected.length;
@@ -657,7 +683,9 @@ export class TabAudioTranscript {
   private normalizeSegment(
     raw: AsrSegmentInput,
     request: LiveRequest,
-  ): { ok: true; segments: TranscriptSegment[] } | { ok: false; reason: SegmentRejectReason } {
+  ):
+    | { ok: true; segments: TranscriptSegment[]; clamped: boolean }
+    | { ok: false; reason: SegmentRejectReason } {
     if (typeof raw?.text !== "string") return { ok: false, reason: "empty_text" };
     const text = raw.text.trim();
     if (!text) return { ok: false, reason: "empty_text" };
@@ -667,15 +695,20 @@ export class TabAudioTranscript {
       !Number.isFinite(raw.endMs) ||
       raw.endMs < raw.startMs ||
       raw.startMs < 0 ||
-      raw.endMs > chunkDurationMs
+      raw.startMs > chunkDurationMs ||
+      raw.endMs > chunkDurationMs + this.asrEndToleranceMs
     ) {
       return { ok: false, reason: "invalid_span" };
     }
+    // Frame-grid rounding: an end slightly past the audio is anchored at the
+    // chunk end, never on session time the chunk did not cover.
+    const clamped = raw.endMs > chunkDurationMs;
+    const endMs = clamped ? chunkDurationMs : raw.endMs;
     const parts = splitWithSpans(
       text,
       TAB_AUDIO_TRANSCRIPT.maxSegmentChars,
       request.startMs + raw.startMs,
-      request.startMs + raw.endMs,
+      request.startMs + endMs,
     );
     // The ring trims and refuses a blank segment, so a piece that is only
     // whitespace (a long run of spaces cut at the cap) is dropped here.
@@ -689,7 +722,7 @@ export class TabAudioTranscript {
         channel: TAB_AUDIO_TRANSCRIPT.channel,
       }));
     if (segments.length === 0) return { ok: false, reason: "empty_text" };
-    return { ok: true, segments };
+    return { ok: true, segments, clamped };
   }
 
   /** Read the clock. The newest value seen never goes down. */

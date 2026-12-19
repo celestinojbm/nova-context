@@ -806,7 +806,7 @@ describe("ASR segments into the ring", () => {
         { text: "   ", startMs: 0, endMs: 100 },
         { text: "negative", startMs: -1, endMs: 10 },
         { text: "backwards", startMs: 50, endMs: 40 },
-        { text: "past the chunk", startMs: 0, endMs: 1_001 },
+        { text: "past the tolerance", startMs: 0, endMs: 1_000 + TAB_AUDIO_TRANSCRIPT.defaultAsrEndToleranceMs + 1 },
         { text: "nan", startMs: Number.NaN, endMs: 10 },
         { text: 12 as unknown as string, startMs: 0, endMs: 10 },
         { text: "point", startMs: 1_000, endMs: 1_000 },
@@ -822,6 +822,108 @@ describe("ASR segments into the ring", () => {
       { index: 6, reason: "empty_text" },
     ]);
     expect(h.planner.stats()).toMatchObject({ segmentsAccepted: 2, segmentsRejected: 6 });
+  });
+
+  describe("ASR endMs tolerance", () => {
+    const TOL = TAB_AUDIO_TRANSCRIPT.defaultAsrEndToleranceMs;
+
+    function sentChunk(options: Partial<TabAudioTranscriptOptions> = {}) {
+      const h = setup({ maxChunkDurationMs: 1_000, ...options });
+      h.at(1_000);
+      h.planner.offerSamples(voice(1_000, T0));
+      const id = expectSend(h.planner.tick()).requestId;
+      return { h, id };
+    }
+
+    it("clamps an endMs a frame past the chunk to the chunk end", () => {
+      const { h, id } = sentChunk();
+      // Whisper rounds to 20 ms: the last segment of 1000 ms of audio ends at 1020.
+      const ingested = expectIngested(h.planner.offer(id, [{ text: "tail", startMs: 600, endMs: 1_020 }]));
+      expect(ingested.rejected).toEqual([]);
+      expect(ingested.segments).toEqual([{ text: "tail", startMs: T0 + 600, endMs: T0 + 1_000, channel: "media" }]);
+      expect(h.planner.stats()).toMatchObject({ segmentsAccepted: 1, segmentsRejected: 0, segmentsClamped: 1 });
+    });
+
+    it("accepts exactly the tolerance and rejects one ms more", () => {
+      const { h, id } = sentChunk();
+      const ingested = expectIngested(
+        h.planner.offer(id, [
+          { text: "edge", startMs: 0, endMs: 1_000 + TOL },
+          { text: "over", startMs: 0, endMs: 1_000 + TOL + 1 },
+        ]),
+      );
+      expect(ingested.segments.map((segment) => [segment.text, segment.endMs])).toEqual([["edge", T0 + 1_000]]);
+      expect(ingested.rejected).toEqual([{ index: 1, reason: "invalid_span" }]);
+      expect(h.planner.stats()).toMatchObject({ segmentsAccepted: 1, segmentsRejected: 1, segmentsClamped: 1 });
+    });
+
+    it("does not count an in-range end as clamped", () => {
+      const { h, id } = sentChunk();
+      expectIngested(h.planner.offer(id, [{ text: "inside", startMs: 0, endMs: 1_000 }]));
+      expect(h.planner.stats()).toMatchObject({ segmentsAccepted: 1, segmentsClamped: 0 });
+    });
+
+    it("still rejects a start past the chunk even when the end is within tolerance", () => {
+      const { h, id } = sentChunk();
+      const ingested = expectIngested(h.planner.offer(id, [{ text: "ghost", startMs: 1_010, endMs: 1_020 }]));
+      expect(ingested.segments).toEqual([]);
+      expect(ingested.rejected).toEqual([{ index: 0, reason: "invalid_span" }]);
+      expect(h.planner.stats().segmentsClamped).toBe(0);
+    });
+
+    it("keeps a start at the chunk end as a point segment after clamping", () => {
+      const { h, id } = sentChunk();
+      const ingested = expectIngested(h.planner.offer(id, [{ text: "last word", startMs: 1_000, endMs: 1_040 }]));
+      expect(ingested.segments).toEqual([
+        { text: "last word", startMs: T0 + 1_000, endMs: T0 + 1_000, channel: "media" },
+      ]);
+    });
+
+    it("still rejects a non-finite end", () => {
+      const { h, id } = sentChunk();
+      const ingested = expectIngested(
+        h.planner.offer(id, [{ text: "inf", startMs: 0, endMs: Number.POSITIVE_INFINITY }]),
+      );
+      expect(ingested.rejected).toEqual([{ index: 0, reason: "invalid_span" }]);
+    });
+
+    it("splits a long clamped segment so the last piece ends at the chunk end", () => {
+      const max = TAB_AUDIO_TRANSCRIPT.maxSegmentChars;
+      const { h, id } = sentChunk();
+      const text = "a".repeat(max + 500);
+      const ingested = expectIngested(h.planner.offer(id, [{ text, startMs: 0, endMs: 1_100 }]));
+      const pieces = ingested.segments;
+      expect(pieces.length).toBeGreaterThan(1);
+      expect(pieces[0]?.startMs).toBe(T0);
+      expect(pieces[pieces.length - 1]?.endMs).toBe(T0 + 1_000);
+      expect(pieces.every((piece) => piece.endMs <= T0 + 1_000)).toBe(true);
+      expect(h.planner.stats().segmentsClamped).toBe(1);
+    });
+
+    it("lands clamped segments inside the next chunk's start in a real ContextRing", () => {
+      const h = setup({ maxChunkDurationMs: 1_000 });
+      const ring = new ContextRing(T0);
+      h.at(1_000);
+      h.planner.offerSamples(voice(1_000, T0));
+      const first = expectSend(h.planner.tick()).requestId;
+      const a = expectIngested(h.planner.offer(first, [{ text: "first", startMs: 0, endMs: 1_020 }]));
+      h.at(2_000);
+      h.planner.offerSamples(voice(1_000, T0 + 1_000));
+      const second = expectSend(h.planner.tick()).requestId;
+      const b = expectIngested(h.planner.offer(second, [{ text: "second", startMs: 0, endMs: 980 }]));
+      // The clamped end of chunk one never overlaps the start of chunk two.
+      expect(a.segments[0]?.endMs).toBeLessThanOrEqual(b.segments[0]?.startMs as number);
+      for (const segment of [...a.segments, ...b.segments]) {
+        expect(ring.pushTranscript(segment, T0 + 2_000)).toEqual({ accepted: true });
+      }
+    });
+
+    it("can be disabled with asrEndToleranceMs: 0", () => {
+      const { h, id } = sentChunk({ asrEndToleranceMs: 0 });
+      const ingested = expectIngested(h.planner.offer(id, [{ text: "strict", startMs: 0, endMs: 1_001 }]));
+      expect(ingested.rejected).toEqual([{ index: 0, reason: "invalid_span" }]);
+      expect(h.planner.stats().segmentsClamped).toBe(0);
+    });
   });
 
   it("splits text over the ring cap without cutting a surrogate pair, and the pieces cover the span", () => {
@@ -1026,6 +1128,8 @@ describe("clock and options", () => {
     expect(() => new TabAudioTranscript({ clock, maxChunkBytes: -1 })).toThrow(RangeError);
     expect(() => new TabAudioTranscript({ clock, requestTimeoutMs: 0 })).toThrow(RangeError);
     expect(() => new TabAudioTranscript({ clock, silenceRmsThreshold: -1 })).toThrow(RangeError);
+    expect(() => new TabAudioTranscript({ clock, asrEndToleranceMs: -1 })).toThrow(RangeError);
+    expect(() => new TabAudioTranscript({ clock, asrEndToleranceMs: Number.NaN })).toThrow(RangeError);
   });
 
   it("never reads Date.now", () => {
