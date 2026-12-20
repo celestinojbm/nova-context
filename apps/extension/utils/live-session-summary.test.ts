@@ -241,6 +241,14 @@ describe("build", () => {
   });
 });
 
+describe("page fields after a cut", () => {
+  it("never end in whitespace when the cut lands after a space", () => {
+    const max = LIVE_SESSION_SUMMARY.maxTitleChars;
+    const summary = summaryOf({ page: { title: `${"a".repeat(max - 1)} b` } });
+    expect(summary.page?.title).toBe("a".repeat(max - 1));
+  });
+});
+
 describe("privacy", () => {
   it("does not retain frames, image bytes, transcript text, or answers even if the caller attaches them", () => {
     const sneaky = {
@@ -361,6 +369,68 @@ describe("save", () => {
       expect(saved.ok, endReason).toBe(true);
       if (saved.ok) expect(saved.record.endReason).toBe(endReason);
     }
+  });
+});
+
+describe("save re-validates the summary it is given", () => {
+  it("drops fields attached after build and re-bounds mutated values", () => {
+    const summary = summaryOf();
+    const tampered = summary as LiveSessionSummary & Record<string, unknown>;
+    (tampered.counters as unknown as Record<string, unknown>).transcript = "the secret sentence";
+    tampered.answers = [{ question: "what was that?", answer: "the secret answer" }];
+    tampered.durationMs = 99 * 60 * 60 * 1000;
+    tampered.counters.frames = 10_000_000;
+    tampered.page = { app: "browser", title: "T".repeat(5_000_000), url: "  https://example.com/x  " };
+    const saved = saveLiveSessionSummary(tampered, { confirmed: true });
+    if (!saved.ok) throw new Error(saved.reason);
+    const json = JSON.stringify(saved.record);
+    expect(json).not.toContain("secret");
+    expect(json).not.toContain("what was that");
+    expect(Object.keys(saved.record).sort()).toEqual(
+      ["counters", "durationMs", "endReason", "kind", "page"].sort(),
+    );
+    expect(Object.keys(saved.record.counters).sort()).toEqual(
+      ["frames", "promotions", "questionsAnswered", "transcriptSegments"].sort(),
+    );
+    expect(saved.record.durationMs).toBe(CAP);
+    expect(saved.record.counters.frames).toBe(LIVE_SESSION_SUMMARY.maxFrames);
+    expect(saved.record.page?.title).toHaveLength(LIVE_SESSION_SUMMARY.maxTitleChars);
+    expect(saved.record.page?.url).toBe("https://example.com/x");
+  });
+
+  it("saves the same record after a JSON round trip (a message boundary)", () => {
+    const summary = summaryOf();
+    const crossed = JSON.parse(JSON.stringify(summary)) as LiveSessionSummary;
+    expect(saveLiveSessionSummary(crossed, { confirmed: true })).toEqual(
+      saveLiveSessionSummary(summary, { confirmed: true }),
+    );
+  });
+
+  it("throws on a forged end reason, duration, or counters, like build does", () => {
+    const ok = summaryOf();
+    const forge = (extra: Record<string, unknown>) =>
+      saveLiveSessionSummary({ ...ok, ...extra } as LiveSessionSummary, { confirmed: true });
+    expect(() => forge({ endReason: "whatever" })).toThrow(TypeError);
+    expect(() => forge({ durationMs: Number.NaN })).toThrow(TypeError);
+    expect(() => forge({ durationMs: -1 })).toThrow(RangeError);
+    expect(() => forge({ counters: { ...ok.counters, frames: -1 } })).toThrow(RangeError);
+    expect(() => forge({ counters: { ...ok.counters, promotions: "3" } })).toThrow(TypeError);
+    expect(() => forge({ counters: null })).toThrow(TypeError);
+  });
+
+  it("an unconfirmed or panic save still refuses before validating", () => {
+    const forged = { ...summaryOf(), endReason: "whatever" } as unknown as LiveSessionSummary;
+    expect(saveLiveSessionSummary(forged, { confirmed: false })).toEqual({
+      ok: false,
+      reason: "not_confirmed",
+    });
+  });
+
+  it("drops a page that is not an object", () => {
+    const summary = { ...summaryOf(), page: "https://example.com" } as unknown as LiveSessionSummary;
+    const saved = saveLiveSessionSummary(summary, { confirmed: true });
+    if (!saved.ok) throw new Error(saved.reason);
+    expect(saved.record.page).toBeNull();
   });
 });
 

@@ -62,7 +62,7 @@ export const LIVE_SESSION_SUMMARY = {
 /** Same reasons live-session.ts records. The cap is "limit", not "manual". */
 export type LiveSessionEndReason = StopReason;
 
-export const LIVE_SESSION_END_REASONS: readonly LiveSessionEndReason[] = [
+export const LIVE_SESSION_END_REASONS = [
   "manual",
   "limit",
   "surface_close",
@@ -70,7 +70,16 @@ export const LIVE_SESSION_END_REASONS: readonly LiveSessionEndReason[] = [
   "inactivity",
   "panic",
   "indicator_failure",
-];
+] as const satisfies readonly LiveSessionEndReason[];
+
+/**
+ * Compile-time check: every StopReason is listed above. A reason added to
+ * live-session.ts and missing here fails typecheck instead of being thrown
+ * as "unknown end reason" at runtime.
+ */
+type UnlistedEndReason = Exclude<LiveSessionEndReason, (typeof LIVE_SESSION_END_REASONS)[number]>;
+const allEndReasonsListed: [UnlistedEndReason] extends [never] ? true : UnlistedEndReason = true;
+void allEndReasonsListed;
 
 export interface LiveSessionSummaryCounters {
   frames: number;
@@ -230,7 +239,8 @@ function metaField(value: unknown, maxChars: number): string | undefined {
   if (typeof value !== "string") return undefined;
   const trimmed = value.trim();
   if (!trimmed) return undefined;
-  const cut = bounded(trimmed, maxChars);
+  // A cut can land right after a space: trim again so no field ends in one.
+  const cut = bounded(trimmed, maxChars).trimEnd();
   if (!cut) return undefined;
   return ownedString(cut);
 }
@@ -275,7 +285,8 @@ function saveOfferedFor(reason: LiveSessionEndReason): boolean {
   }
 }
 
-function freezeSummary(summary: LiveSessionSummary): LiveSessionSummary {
+/** A fresh copy that shares no object with `summary`. Not frozen: callers own it. */
+function copySummary(summary: LiveSessionSummary): LiveSessionSummary {
   return {
     durationMs: summary.durationMs,
     endReason: summary.endReason,
@@ -309,7 +320,7 @@ export function buildLiveSessionSummary(input: LiveSessionSummaryInput): LiveSes
 
   return {
     ok: true,
-    summary: freezeSummary({
+    summary: copySummary({
       durationMs,
       endReason: input.endReason,
       counters,
@@ -325,6 +336,14 @@ export function buildLiveSessionSummary(input: LiveSessionSummaryInput): LiveSes
  * Explicit save of the summary. Produces a local aggregate record only when
  * `confirmed` is literally true. Panic never saves. Does not read a buffer
  * and does not emit a Context Moment request.
+ *
+ * The summary is not trusted. It is a plain mutable object and, once wired,
+ * will reach this call after crossing a message boundary (side panel ↔
+ * background) as JSON. So the record is re-derived through the same checks
+ * as build: a known end reason, a duration clamped to the cap, exactly the
+ * four bounded counters, and bounded page metadata. Anything else a caller
+ * attached after build (transcript text, answers, bytes) is dropped, and
+ * invalid values throw like they do in build.
  */
 export function saveLiveSessionSummary(
   summary: LiveSessionSummary,
@@ -342,14 +361,17 @@ export function saveLiveSessionSummary(
   if (confirmation?.confirmed !== true) {
     return { ok: false, reason: "not_confirmed" };
   }
+  if (!isEndReason(summary.endReason)) {
+    throw new TypeError(`unknown end reason: ${String(summary.endReason)}`);
+  }
   return {
     ok: true,
     record: {
       kind: "live_session_summary",
-      durationMs: summary.durationMs,
+      durationMs: clampDuration(summary.durationMs),
       endReason: summary.endReason,
-      counters: { ...summary.counters },
-      page: copyPageOrNull(summary.page),
+      counters: copyCounters(summary.counters),
+      page: copyPage(summary.page),
     },
   };
 }
