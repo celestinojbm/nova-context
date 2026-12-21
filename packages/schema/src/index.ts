@@ -11,3 +11,4 @@ export * from "./integration.js";
 export * from "./feedback.js";
 export * from "./ingest-status.js";
 export * from "./project-write.js";
+export * from "./weekly-review.js";
