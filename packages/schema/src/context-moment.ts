@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { enrichmentResultSchema, enrichmentStatusSchema } from "./enrichment.js";
 import { parsedIntentSchema, projectSuggestionSchema } from "./intent.js";
+import { instantParamSchema } from "./time-range.js";
 
 /**
  * Contracts for the Context Moment ingestion path (M0 surface).
@@ -277,7 +278,7 @@ export type MomentLinkFilter = z.infer<typeof momentLinkFilterSchema>;
 export const listMomentsQuerySchema = z
   .object({
     limit: z.coerce.number().int().min(1).max(100).default(50),
-    before: z.string().datetime({ offset: true }).optional(),
+    before: instantParamSchema.optional(),
     /**
      * Desempate del cursor. Con `before`, devuelve las capturas estrictamente
      * anteriores a (before, before_id) en el orden (captured_at DESC, id DESC):
@@ -291,7 +292,7 @@ export const listMomentsQuerySchema = z
      * Límite inferior INCLUSIVO del rango de tiempo (captured_at >= valor).
      * Independiente del cursor: `before`/`before_id` siguen marcando la página.
      */
-    captured_after: z.string().datetime({ offset: true }).optional(),
+    captured_after: instantParamSchema.optional(),
   })
   .refine((v) => !(v.project_id && v.link), {
     message: "project_id and link are mutually exclusive",

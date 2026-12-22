@@ -35,4 +35,15 @@ describe("captured_after", () => {
       expect(schema.safeParse({ captured_after: "" }).success).toBe(false);
     }
   });
+
+  it("rechaza instantes bien formados que Postgres no admite", () => {
+    const at = (captured_after: string) =>
+      listMomentsQuerySchema.safeParse({ captured_after }).success;
+    expect(at("0000-01-01T00:00:00Z")).toBe(false);
+    expect(at("2026-03-10T12:00:00+23:59")).toBe(false);
+    expect(at("2026-03-10T12:00:00-16:00")).toBe(false);
+    expect(at("2026-03-10T12:00:00-1600")).toBe(false);
+    expect(at("2026-03-10T12:00:00+15:59")).toBe(true);
+    expect(at("0001-01-01T00:00:00Z")).toBe(true);
+  });
 });
