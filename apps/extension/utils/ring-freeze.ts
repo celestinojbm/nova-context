@@ -9,7 +9,9 @@
  * that copy stable while the ring keeps writing.
  *
  * Invocation. freeze(ring, now) calls ring.promote(now) and retains an
- * owned copy of that PromotedContext. Later ring writes do not change what
+ * owned copy of that PromotedContext. The intermediate promote() copy is
+ * zeroized right away, so the held snapshot is the only one left to wipe.
+ * Later ring writes do not change what
  * presented() returns. The question (ring-qa.ts) and "save this"
  * (ring-promotion.ts) both read that same snapshot. This module does not
  * promote, does not build a Context Moment, and does not open a second
@@ -231,7 +233,13 @@ export class RingFreeze {
     const promoted = ring.promote(now);
     if (promoted.purged) return { ok: false, reason: "purged" };
 
-    this.held = copySnapshot(promoted);
+    try {
+      this.held = copySnapshot(promoted);
+    } finally {
+      // promote() handed over a full copy of the window. Left to the garbage
+      // collector, its bytes would outlive release() and discard().
+      zeroizeSnapshot(promoted, null);
+    }
     this.frozenAt = now;
     this.generation += 1;
     this.state = "frozen";

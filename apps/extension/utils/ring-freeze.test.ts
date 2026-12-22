@@ -349,6 +349,31 @@ describe("release on dismiss", () => {
   });
 });
 
+describe("the intermediate promote() copy", () => {
+  it("is zeroed once the holder has its own copy, so release() leaves no second one", () => {
+    const { ring, now } = seeded();
+    const holder = new RingFreeze();
+    const promote = ring.promote.bind(ring);
+    let intermediateBytes: Uint8Array[] = [];
+    vi.spyOn(ring, "promote").mockImplementationOnce((at) => {
+      const copy = promote(at);
+      intermediateBytes = copy.frames.map((f) => f.bytes);
+      return copy;
+    });
+    holder.freeze(ring, now);
+
+    expect(intermediateBytes).toHaveLength(2);
+    for (const bytes of intermediateBytes) {
+      expect([...bytes].every((b) => b === 0)).toBe(true);
+    }
+    // Neither the held snapshot nor the live ring loses its bytes.
+    expect(frozenOf(holder).frames.map((f) => f.bytes[f.bytes.length - 1])).toEqual([1, 2]);
+    expect(frozenOf(holder).purged).toBe(false);
+    expect(frozenOf(holder).transcript[0]!.text).toBe("the invoice is due Friday");
+    expect(ring.promote(now).frames.map((f) => f.bytes[f.bytes.length - 1])).toEqual([1, 2]);
+  });
+});
+
 describe("session purge discards the snapshot", () => {
   const reasons: PurgeReason[] = [...RING_FREEZE_PURGE_REASONS];
 
