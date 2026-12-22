@@ -190,6 +190,7 @@ main {
 .badge.status-failed, .badge.status-rejected { border-color: #dc262666; background: #dc26261a; }
 .search-form {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 18px;
 }
