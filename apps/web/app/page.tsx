@@ -1,7 +1,10 @@
-import type {
-  ListContextMomentsResponse,
-  ListProjectsResponse,
-  MemorySearchResponse,
+import {
+  capturedAfterFor,
+  parseTimeRange,
+  TIME_RANGES,
+  type ListContextMomentsResponse,
+  type ListProjectsResponse,
+  type MemorySearchResponse,
 } from "@nova/schema";
 import { revalidatePath } from "next/cache";
 import { ConfirmSubmit } from "./components/ConfirmSubmit";
@@ -38,15 +41,24 @@ async function linkMoment(formData: FormData) {
 export default async function TimelinePage({
   searchParams,
 }: {
-  searchParams: Promise<{ q?: string; project?: string; before?: string; before_id?: string }>;
+  searchParams: Promise<{
+    q?: string;
+    project?: string;
+    since?: string;
+    before?: string;
+    before_id?: string;
+  }>;
 }) {
-  const { q, project, before, before_id } = await searchParams;
+  const { q, project, since, before, before_id } = await searchParams;
   const query = q?.trim() || null;
   const projectFilter = project?.trim() || "";
   const link = projectFilter === "unlinked" ? "unlinked" : null;
   const isUuid = (v: string) =>
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
   const projectId = isUuid(projectFilter) ? projectFilter : null;
+  const range = parseTimeRange(since);
+  const capturedAfter = range ? capturedAfterFor(range) : null;
+  const filtered = Boolean(projectId || link || range);
   // Cursor del listado (no de la búsqueda): el par que devolvió la página
   // anterior. Incompleto o malformado = primera página, no un error.
   const cursor =
@@ -62,11 +74,12 @@ export default async function TimelinePage({
   >;
   let legsNote: string | null = null;
   let olderHref: string | null = null;
-  // Los enlaces de página conservan el filtro de proyecto/vínculo.
+  // Los enlaces de página conservan los filtros de proyecto/vínculo y de tiempo.
   const filterParams = (): URLSearchParams => {
     const p = new URLSearchParams();
     if (projectId) p.set("project", projectId);
     else if (link) p.set("project", link);
+    if (range) p.set("since", range);
     return p;
   };
 
@@ -76,6 +89,7 @@ export default async function TimelinePage({
       limit: 50,
       ...(projectId ? { project_id: projectId } : {}),
       ...(link ? { link } : {}),
+      ...(capturedAfter ? { captured_after: capturedAfter } : {}),
     });
     if (!result.ok) return <div className="error-banner">{result.message}</div>;
     items = result.data.items;
@@ -86,6 +100,7 @@ export default async function TimelinePage({
     const params = new URLSearchParams({ limit: "50" });
     if (projectId) params.set("project_id", projectId);
     if (link) params.set("link", link);
+    if (capturedAfter) params.set("captured_after", capturedAfter);
     if (cursor) {
       params.set("before", cursor.before);
       params.set("before_id", cursor.before_id);
@@ -124,16 +139,30 @@ export default async function TimelinePage({
             </option>
           ))}
         </select>
+        <select name="since" defaultValue={range ?? ""} aria-label="Time range">
+          <option value="">Any time</option>
+          {Object.entries(TIME_RANGES).map(([value, { label }]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </select>
         <button type="submit">Search</button>
       </form>
 
       {items.length === 0 ? (
         <div className="empty">
           {query ? (
-            <p>No moments match “{query}”.</p>
+            <p>
+              No moments match “{query}”{filtered ? " with these filters" : ""}.
+            </p>
           ) : cursor ? (
             <p>
               No older moments. <a href={newestHref}>Back to newest</a>
+            </p>
+          ) : filtered ? (
+            <p>
+              No moments match these filters. <a href="/">Show all</a>
             </p>
           ) : (
             <>

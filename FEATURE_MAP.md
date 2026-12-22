@@ -107,6 +107,10 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
   opcional en `POST /v1/memory/search`. Ausente, el listado y la búsqueda no filtran por vínculo
   (comportamiento histórico). No se combina con `project_id` (400). La web crea proyectos
   (`POST /v1/projects`) y confirma o quita el vínculo desde la timeline (`PATCH`).
+- **Rango de tiempo en la revisión:** `captured_after` (ISO 8601, inclusivo) en
+  `GET /v1/context/moments` y en `POST /v1/memory/search`; se combina con proyecto, vínculo y
+  cursor. La web lo ofrece como `?since=24h|7d|30d` (ventanas móviles, no días de calendario:
+  `packages/schema/src/time-range.ts`). Tests: `moment-time-filter.test.ts` y `time-range.test.ts`.
 - **Tests:** `services/api/test/integration/m1.test.ts`, `m4.test.ts`, `isolation.test.ts`,
   `project-write.test.ts`, `moment-link-filter.test.ts`,
   `packages/schema/src/{project-write,moment-link}.test.ts`.

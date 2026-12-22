@@ -40,6 +40,8 @@ export const memorySearchRequestSchema = z
     debug: z.boolean().optional(),
     // Mismo corte que GET /v1/context/moments?link=. Ausente = sin filtro.
     link: z.enum(["unlinked", "linked"]).optional(),
+    // Mismo corte que GET /v1/context/moments?captured_after= (inclusivo).
+    captured_after: z.string().datetime({ offset: true }).optional(),
   })
   .strict()
   .refine((v) => !(v.project_id && v.link), {

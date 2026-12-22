@@ -287,6 +287,11 @@ export const listMomentsQuerySchema = z
     before_id: z.string().uuid().optional(),
     project_id: z.string().uuid().optional(),
     link: momentLinkFilterSchema.optional(),
+    /**
+     * Límite inferior INCLUSIVO del rango de tiempo (captured_at >= valor).
+     * Independiente del cursor: `before`/`before_id` siguen marcando la página.
+     */
+    captured_after: z.string().datetime({ offset: true }).optional(),
   })
   .refine((v) => !(v.project_id && v.link), {
     message: "project_id and link are mutually exclusive",
