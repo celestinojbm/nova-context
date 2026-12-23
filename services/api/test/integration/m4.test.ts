@@ -123,6 +123,7 @@ describe.skipIf(!databaseUrl)("M4: audit, analytics, export filters, project del
           "2026-03-10T12:00:00-16:00",
           "2026-03-10T12:00:00+23:59",
           "2026-03-10T12:00:00+14:60",
+          `2026-03-10T12:00:00.${"1".repeat(200)}Z`,
           "yesterday",
           "",
         ]) {
