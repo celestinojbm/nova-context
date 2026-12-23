@@ -547,9 +547,10 @@ export default async function SettingsPage({
       <h3>Deletion</h3>
       <p className="muted">
         Delete any Context Moment from its card on the timeline. Deleting a
-        moment also deletes its derived tasks, actions, embeddings, and entity
-        links. The audit log records that a deletion happened (source domain
-        and counts only) — never the deleted content.
+        moment also deletes its derived tasks, actions, embeddings, entity
+        links, and any names or topics that no other moment mentions. The audit
+        log records that a deletion happened (source domain and counts only) —
+        never the deleted content.
       </p>
 
       <h3>Account data lifecycle</h3>

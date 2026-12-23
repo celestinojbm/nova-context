@@ -149,6 +149,12 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
   `services/api/src/routes-m3.ts` (`/v1/export`), web `apps/web/app/export/`.
 - **Tests:** `services/api/test/integration/account-lifecycle.test.ts`, `m3.test.ts`.
 - **Verificar:** `pnpm test:integration` (suite `account-lifecycle`).
+- **Borrado en cascada de una captura o proyecto:** además de las filas que caen por FK, borra tareas y
+  acciones derivadas y las entidades que se quedan sin menciones (nombres sacados del texto capturado),
+  incluidas las huérfanas que dejaron borrados anteriores. Con `?delete_moments=true` alcanza también las
+  tareas y acciones de esas capturas colgadas de otro proyecto. Código: `services/api/src/orphan-entities.ts`,
+  `routes-m3.ts`, `routes-m4.ts`; el worker (`enrich.ts`) escribe entidad y mención en una sola sentencia
+  condicionada a que la captura siga existiendo. Test: `services/api/test/integration/delete-cascade.test.ts`.
 
 ### 13. Alpha: feedback, eventos de producto, auditoría y analítica
 - **Recuperación (prueba de falsación, THEORY §6):** cada búsqueda **con texto** en
