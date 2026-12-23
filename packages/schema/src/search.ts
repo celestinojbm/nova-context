@@ -2,6 +2,7 @@ import { z } from "zod";
 import { contextMomentSchema } from "./context-moment.js";
 import { enrichmentStatusSchema } from "./enrichment.js";
 import { intentActionTypeSchema, intentPrioritySchema } from "./intent.js";
+import { instantParamSchema } from "./time-range.js";
 
 /**
  * Hybrid memory search (M2): Postgres full-text + pgvector cosine when
@@ -40,6 +41,8 @@ export const memorySearchRequestSchema = z
     debug: z.boolean().optional(),
     // Mismo corte que GET /v1/context/moments?link=. Ausente = sin filtro.
     link: z.enum(["unlinked", "linked"]).optional(),
+    // Mismo corte que GET /v1/context/moments?captured_after= (inclusivo).
+    captured_after: instantParamSchema.optional(),
   })
   .strict()
   .refine((v) => !(v.project_id && v.link), {

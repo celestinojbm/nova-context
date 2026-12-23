@@ -677,7 +677,7 @@ export async function buildApp({
     if (!parsed.success) {
       return reply.code(400).send({ error: "invalid_request" });
     }
-    const { limit, before, before_id, project_id, link } = parsed.data;
+    const { limit, before, before_id, project_id, link, captured_after } = parsed.data;
     const userId = requireAuth(req).userId;
 
     const conditions = ["user_id = $1"];
@@ -700,6 +700,10 @@ export async function buildApp({
       conditions.push("project_id IS NULL");
     } else if (link === "linked") {
       conditions.push("project_id IS NOT NULL");
+    }
+    if (captured_after) {
+      params.push(captured_after);
+      conditions.push(`captured_at >= $${params.length}::timestamptz`);
     }
     // Una fila de más solo para saber si hay página siguiente: la última
     // página nunca anuncia un cursor que lleve a una página vacía.
