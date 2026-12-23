@@ -166,17 +166,23 @@ export function registerM4Routes(app: FastifyInstance, deps: M4RouteDeps): void 
     try {
       await client.query("BEGIN");
       if (deleteMoments) {
-        const momentIds = (
-          await client.query<{ id: string }>(
-            "SELECT id FROM context_moments WHERE project_id = $1 AND user_id = $2 FOR UPDATE",
+        const lockMoments = () =>
+          client.query<{ id: string }>(
+            "SELECT id FROM context_moments WHERE project_id = $1 AND user_id = $2 ORDER BY id FOR UPDATE",
             [project.id, userId],
-          )
-        ).rows.map((r) => r.id);
+          );
+        // Moments first, like enrichment does when it inserts an action; the
+        // opposite order deadlocks with it. Then the project row, which stops
+        // new captures from entering (their FK needs it), and moments again
+        // for the ones that entered in between.
+        await lockMoments();
+        await client.query("SELECT 1 FROM projects WHERE id = $1 FOR UPDATE", [project.id]);
+        const momentIds = (await lockMoments()).rows.map((r) => r.id);
         momentCount = momentIds.length;
         if (momentIds.length && media) {
           // M8: object cleanup before the rows cascade away.
           // M9: failed blob deletes tombstone into media_delete_queue.
-          mediaResult = await media.deleteForMoments(userId, momentIds);
+          mediaResult = await media.deleteForMoments(userId, momentIds, client);
         }
         if (momentIds.length) {
           await client.query(

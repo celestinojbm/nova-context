@@ -222,21 +222,20 @@ export function registerM3Routes(app: FastifyInstance, deps: M3RouteDeps): void 
     const moment = existing.rows[0];
     if (!moment) return reply.code(404).send({ error: "not_found" });
 
-    // M8: blobs first (rows cascade with the moment; objects don't).
-    // M9: blob failures tombstone into media_delete_queue instead of
-    // failing the user's delete or silently leaking the object.
-    const mediaResult = media
-      ? await media.deleteForMoments(userId, [moment.id])
-      : { deleted: 0, queued: 0 };
-
     const client = await db.connect();
     let deletedTasks = 0;
     let deletedActions = 0;
+    let mediaResult = { deleted: 0, queued: 0 };
     try {
       await client.query("BEGIN");
       // Blocks concurrent inserts that reference the moment, so no derived row
       // can slip in between the deletes below and end up detached by SET NULL.
       await client.query("SELECT 1 FROM context_moments WHERE id = $1 FOR UPDATE", [moment.id]);
+      // M8: blobs before the rows cascade away (objects don't), and after the
+      // lock, so an image being registered right now is not missed.
+      // M9: blob failures tombstone into media_delete_queue instead of
+      // failing the user's delete or silently leaking the object.
+      if (media) mediaResult = await media.deleteForMoments(userId, [moment.id], client);
       deletedTasks =
         (await client.query("DELETE FROM tasks WHERE moment_id = $1 AND user_id = $2", [
           moment.id,

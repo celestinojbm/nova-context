@@ -154,7 +154,8 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
   incluidas las huérfanas que dejaron borrados anteriores. Con `?delete_moments=true` alcanza también las
   tareas y acciones de esas capturas colgadas de otro proyecto. Código: `services/api/src/orphan-entities.ts`,
   `routes-m3.ts`, `routes-m4.ts`; el worker (`enrich.ts`) escribe entidad y mención en una sola sentencia
-  condicionada a que la captura siga existiendo. Test: `services/api/test/integration/delete-cascade.test.ts`.
+  condicionada a que la captura siga existiendo, y el embedding con la misma condición (no tiene FK). El borrado
+  bloquea la captura (y el proyecto) antes de tocar nada, así que lo que llega a la vez también cae. Test: `services/api/test/integration/delete-cascade.test.ts`.
 
 ### 13. Alpha: feedback, eventos de producto, auditoría y analítica
 - **Recuperación (prueba de falsación, THEORY §6):** cada búsqueda **con texto** en

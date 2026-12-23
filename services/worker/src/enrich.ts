@@ -246,10 +246,13 @@ export async function enrichMoment(
       `DELETE FROM embeddings WHERE owner_kind = 'moment' AND owner_id = $1`,
       [momentId],
     );
+    // embeddings.owner_id has no FK (polymorphic), so nothing else stops a
+    // vector of a capture deleted meanwhile from being stored.
     await db.query(
       `INSERT INTO embeddings (user_id, owner_kind, owner_id, model, embedding)
-       VALUES ($1, 'moment', $2, $3, $4::vector)`,
-      [moment.user_id, momentId, deps.embedder.model, `[${vector.join(",")}]`],
+       SELECT user_id, 'moment', id, $2::text, $3::vector
+       FROM context_moments WHERE id = $1 FOR KEY SHARE`,
+      [momentId, deps.embedder.model, `[${vector.join(",")}]`],
     );
     embedded = true;
   }

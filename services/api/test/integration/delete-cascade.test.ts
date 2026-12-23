@@ -1,9 +1,15 @@
 import type { FastifyInstance } from "fastify";
+import { randomBytes, randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "../../src/app.js";
 import { migrate } from "../../src/db/migrate.js";
 import { loadEnv } from "../../src/env.js";
+import { MediaService } from "../../src/media/media-service.js";
+import { FsObjectStore } from "../../src/media/object-store.js";
 import { createUser, type TestUser } from "./helpers.js";
 
 /**
@@ -17,16 +23,22 @@ describe.skipIf(!databaseUrl)("delete cascade", () => {
   let db: pg.Client;
   let alice: TestUser;
   let bob: TestUser;
+  let mediaRoot: string;
+  let store: FsObjectStore;
   const stamp = Date.now();
   let seq = 0;
 
   beforeAll(async () => {
+    mediaRoot = await mkdtemp(join(tmpdir(), "nova-delete-cascade-"));
+    store = new FsObjectStore(mediaRoot);
     await migrate(databaseUrl!);
     app = await buildApp({
       ocr: null,
       env: loadEnv({
         DATABASE_URL: databaseUrl,
         NOVA_RATE_LIMIT_PREFIX: `test-dc-${stamp}`,
+        NOVA_ENCRYPTION_KEY: randomBytes(32).toString("hex"),
+        NOVA_MEDIA_FS_ROOT: mediaRoot,
       }),
     });
     await app.ready();
@@ -39,6 +51,7 @@ describe.skipIf(!databaseUrl)("delete cascade", () => {
   afterAll(async () => {
     await app?.close();
     await db?.end();
+    if (mediaRoot) await rm(mediaRoot, { recursive: true, force: true });
   });
 
   async function createProject(user: TestUser): Promise<string> {
@@ -91,12 +104,13 @@ describe.skipIf(!databaseUrl)("delete cascade", () => {
     user: TestUser,
     momentId: string,
     projectId: string | null,
+    client: pg.Client = db,
   ): Promise<void> {
-    await db.query(
+    await client.query(
       `INSERT INTO tasks (user_id, project_id, moment_id, title) VALUES ($1, $2, $3, 'derived task')`,
       [user.userId, projectId, momentId],
     );
-    await db.query(
+    await client.query(
       `INSERT INTO actions (user_id, project_id, moment_id, action_type, risk_tier, status, payload)
        VALUES ($1, $2, $3, 'nova_task', 0, 'proposed', '{"title":"derived action"}')`,
       [user.userId, projectId, momentId],
@@ -149,33 +163,112 @@ describe.skipIf(!databaseUrl)("delete cascade", () => {
 
     it("no deja una acción huérfana si se inserta mientras se borra la captura", async () => {
       const momentId = await capture(bob);
-      const writer = new pg.Client({ connectionString: databaseUrl });
-      await writer.connect();
-      try {
-        await writer.query("BEGIN");
-        await writer.query(
+      await deleteDuring(bob, `/v1/context/moments/${momentId}`, (writer) =>
+        writer.query(
           `INSERT INTO actions (user_id, moment_id, action_type, risk_tier, status, payload)
            VALUES ($1, $2, 'nova_task', 0, 'proposed', '{"title":"racing action"}')`,
           [bob.userId, momentId],
-        );
-        // El borrado queda esperando el bloqueo que sostiene la FK del escritor.
-        const deletion = bob.inject({ method: "DELETE", url: `/v1/context/moments/${momentId}` });
-        const pending = Promise.resolve(deletion);
-        await waitForLockWaiter();
-        await writer.query("COMMIT");
-        expect((await pending).statusCode).toBe(200);
-      } finally {
-        await writer.end();
-      }
+        ),
+      );
       const { rows } = await db.query(
         `SELECT count(*)::int AS n FROM actions WHERE user_id = $1 AND payload->>'title' = 'racing action'`,
         [bob.userId],
       );
       expect(rows[0].n).toBe(0);
     });
+
+    it("borra también el blob de una imagen que se registra mientras se borra la captura", async () => {
+      const momentId = await capture(bob);
+      const key = `${bob.userId}/${momentId}/racing`;
+      await store.put(key, Buffer.from("ciphertext"));
+      await deleteDuring(bob, `/v1/context/moments/${momentId}`, (writer) =>
+        writer.query(
+          `INSERT INTO moment_media (moment_id, user_id, kind, storage_key, content_type)
+           VALUES ($1, $2, 'screenshot', $3, 'image/png')`,
+          [momentId, bob.userId, key],
+        ),
+      );
+      expect(await store.get(key)).toBeNull();
+    });
+
+    it("no deja el blob si la captura ya no existe al registrar la imagen", async () => {
+      const written: string[] = [];
+      const recording = new FsObjectStore(mediaRoot);
+      const put = recording.put.bind(recording);
+      recording.put = async (key, data) => {
+        written.push(key);
+        await put(key, data);
+      };
+      const pool = new pg.Pool({ connectionString: databaseUrl });
+      try {
+        const media = new MediaService(pool, recording, [randomBytes(32)]);
+        await expect(
+          media.storeMomentImages(
+            bob.userId,
+            randomUUID(),
+            [{ dataUrl: "data:image/png;base64,AAAA", kind: "screenshot" }],
+            "applied",
+          ),
+        ).rejects.toThrow();
+      } finally {
+        await pool.end();
+      }
+      expect(written).toHaveLength(1);
+      expect(await store.get(written[0]!)).toBeNull();
+    });
   });
 
   describe("DELETE /v1/projects/:id", () => {
+    it("alcanza una captura que entra en el proyecto mientras se borra", async () => {
+      const erin = await createUser(app, `dc-erin-${stamp}@example.test`);
+      const project = await createProject(erin);
+      const momentId = randomUUID();
+      const res = await deleteDuring(
+        erin,
+        `/v1/projects/${project}?delete_moments=true`,
+        async (writer) => {
+          await writer.query(
+            `INSERT INTO context_moments (id, user_id, project_id, source_mode)
+             VALUES ($1, $2, $3, 'instant_capture')`,
+            [momentId, erin.userId, project],
+          );
+          await writer.query(
+            `INSERT INTO embeddings (user_id, owner_kind, owner_id, model, embedding)
+             VALUES ($1, 'moment', $2, 'fake', array_fill(0.5, ARRAY[1536])::vector)`,
+            [erin.userId, momentId],
+          );
+          await writer.query(
+            `INSERT INTO tasks (user_id, moment_id, title) VALUES ($1, $2, 'racing task')`,
+            [erin.userId, momentId],
+          );
+        },
+      );
+      expect(res.json().moments).toBe(1);
+      const { rows } = await db.query(
+        `SELECT (SELECT count(*)::int FROM context_moments WHERE user_id = $1) AS moments,
+                (SELECT count(*)::int FROM embeddings WHERE user_id = $1) AS embeddings,
+                (SELECT count(*)::int FROM tasks WHERE user_id = $1) AS tasks`,
+        [erin.userId],
+      );
+      expect(rows[0]).toEqual({ moments: 0, embeddings: 0, tasks: 0 });
+    });
+
+    it("no se interbloquea con el worker cuando propone una acción de una de sus capturas", async () => {
+      const frank = await createUser(app, `dc-frank-${stamp}@example.test`);
+      const project = await createProject(frank);
+      const momentId = await capture(frank, project);
+      // La FK del INSERT del worker bloquea primero la captura y luego el proyecto.
+      await deleteDuring(
+        frank,
+        `/v1/projects/${project}?delete_moments=true`,
+        (writer) =>
+          writer.query("SELECT 1 FROM context_moments WHERE id = $1 FOR KEY SHARE", [momentId]),
+        (writer) => insertTaskAndAction(frank, momentId, project, writer),
+      );
+      expect(await count("tasks", frank)).toBe(0);
+      expect(await count("actions", frank)).toBe(0);
+    });
+
     it("con delete_moments=true borra entidades, tareas y acciones de sus capturas", async () => {
       const carol = await createUser(app, `dc-carol-${stamp}@example.test`);
       const doomedProject = await createProject(carol);
@@ -216,6 +309,30 @@ describe.skipIf(!databaseUrl)("delete cascade", () => {
       expect(await count("actions", dave)).toBe(1);
     });
   });
+
+  /** Lanza el borrado con una escritura sin confirmar y la confirma cuando el borrado ya espera. */
+  async function deleteDuring(
+    user: TestUser,
+    url: string,
+    write: (writer: pg.Client) => Promise<unknown>,
+    whileWaiting?: (writer: pg.Client) => Promise<unknown>,
+  ) {
+    const writer = new pg.Client({ connectionString: databaseUrl });
+    await writer.connect();
+    try {
+      await writer.query("BEGIN");
+      await write(writer);
+      const pending = Promise.resolve(user.inject({ method: "DELETE", url }));
+      await waitForLockWaiter();
+      await whileWaiting?.(writer);
+      await writer.query("COMMIT");
+      const res = await pending;
+      expect(res.statusCode).toBe(200);
+      return res;
+    } finally {
+      await writer.end();
+    }
+  }
 
   async function waitForLockWaiter(): Promise<void> {
     for (let attempt = 0; attempt < 100; attempt++) {

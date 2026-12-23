@@ -200,6 +200,26 @@ describe.skipIf(!databaseUrl || !redisUrl)("enrichment worker (integration)", ()
     expect(rows).toHaveLength(0);
   });
 
+  it("leaves no embedding behind when the moment is deleted while embedding runs", async () => {
+    const momentId = await createMoment(null);
+    const deletingEmbedder: EmbeddingProvider = {
+      name: "fake",
+      model: "fake-embed",
+      dimensions: 1536,
+      embed: async () => {
+        await db.query("DELETE FROM context_moments WHERE id = $1", [momentId]);
+        return Array.from({ length: 1536 }, () => 0.5);
+      },
+    };
+
+    await expect(
+      enrichMoment(db, { enricher: null, embedder: deletingEmbedder }, momentId),
+    ).rejects.toThrow();
+
+    const { rows } = await db.query("SELECT 1 FROM embeddings WHERE owner_id = $1", [momentId]);
+    expect(rows).toHaveLength(0);
+  });
+
   it("marks failed with an error message and audit row", async () => {
     const momentId = await createMoment("save this");
     await markFailed(db, momentId, userId, "provider exploded");
