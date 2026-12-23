@@ -1,7 +1,7 @@
 import { Queue } from "bullmq";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { EmbeddingProvider } from "@nova/model-router";
+import type { AnthropicEnricher, EmbeddingProvider } from "@nova/model-router";
 import { enrichMoment, markFailed } from "../../src/enrich.js";
 import { loadEnv } from "../../src/env.js";
 import { startWorker } from "../../src/worker.js";
@@ -170,6 +170,34 @@ describe.skipIf(!databaseUrl || !redisUrl)("enrichment worker (integration)", ()
       [momentId],
     );
     expect(rows).toEqual([{ model: "fake-embed" }]);
+  });
+
+  it("leaves no entity behind when the moment is deleted while enrichment runs", async () => {
+    const momentId = await createMoment("save this");
+    const entityName = `deleted-mid-run-${momentId}`;
+    const deletingEnricher = {
+      name: "anthropic",
+      enrich: async () => {
+        await db.query("DELETE FROM context_moments WHERE id = $1", [momentId]);
+        return {
+          summary: "Summary of a capture that no longer exists",
+          entities: [{ kind: "person" as const, name: entityName }],
+          tags: [],
+          action_candidates: [],
+          priority_signal: "normal" as const,
+          refined_action_type: null,
+          provider: "llm" as const,
+          model: "fake",
+        };
+      },
+    } as unknown as AnthropicEnricher;
+
+    await expect(
+      enrichMoment(db, { enricher: deletingEnricher, embedder: null }, momentId),
+    ).rejects.toThrow();
+
+    const { rows } = await db.query("SELECT 1 FROM entities WHERE name = $1", [entityName]);
+    expect(rows).toHaveLength(0);
   });
 
   it("marks failed with an error message and audit row", async () => {

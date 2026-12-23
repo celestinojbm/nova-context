@@ -156,22 +156,25 @@ export async function enrichMoment(
     ]);
   }
 
-  // 3. Entities: upsert + mention edges.
+  // 3. Entities: upsert + mention edges. One statement, gated on the moment
+  //    still existing: a delete running alongside enrichment must not leave
+  //    behind an entity holding a name from the deleted capture.
   for (const entity of draft.entities) {
     const normalized = entity.name.toLowerCase().trim();
     if (!normalized) continue;
-    const entityRow = await db.query<{ id: string }>(
-      `INSERT INTO entities (user_id, kind, name, normalized)
-       VALUES ($1, $2, $3, $4)
-       ON CONFLICT (user_id, kind, normalized) DO UPDATE SET name = entities.name
-       RETURNING id`,
-      [moment.user_id, entity.kind, entity.name, normalized],
-    );
     await db.query(
-      `INSERT INTO entity_mentions (moment_id, entity_id, confidence)
-       VALUES ($1, $2, $3)
+      `WITH live AS (
+         SELECT id, user_id FROM context_moments WHERE id = $1 FOR KEY SHARE
+       ), entity AS (
+         INSERT INTO entities (user_id, kind, name, normalized)
+         SELECT user_id, $2::text, $3::text, $4::text FROM live
+         ON CONFLICT (user_id, kind, normalized) DO UPDATE SET name = entities.name
+         RETURNING id
+       )
+       INSERT INTO entity_mentions (moment_id, entity_id, confidence)
+       SELECT live.id, entity.id, $5::real FROM live, entity
        ON CONFLICT (moment_id, entity_id) DO NOTHING`,
-      [momentId, entityRow.rows[0]!.id, draft.provider === "llm" ? 0.8 : 0.5],
+      [momentId, entity.kind, entity.name, normalized, draft.provider === "llm" ? 0.8 : 0.5],
     );
   }
 

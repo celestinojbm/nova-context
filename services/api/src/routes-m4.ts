@@ -4,6 +4,7 @@ import type pg from "pg";
 import { z } from "zod";
 import { Analytics, productEventRequestSchema } from "./analytics.js";
 import type { MediaService } from "./media/media-service.js";
+import { deleteOrphanEntities } from "./orphan-entities.js";
 
 export interface M4RouteDeps {
   db: pg.Pool;
@@ -160,13 +161,14 @@ export function registerM4Routes(app: FastifyInstance, deps: M4RouteDeps): void 
     let momentCount = 0;
     let taskCount = 0;
     let actionCount = 0;
+    let entityCount = 0;
     let mediaResult = { deleted: 0, queued: 0 };
     try {
       await client.query("BEGIN");
       if (deleteMoments) {
         const momentIds = (
           await client.query<{ id: string }>(
-            "SELECT id FROM context_moments WHERE project_id = $1 AND user_id = $2",
+            "SELECT id FROM context_moments WHERE project_id = $1 AND user_id = $2 FOR UPDATE",
             [project.id, userId],
           )
         ).rows.map((r) => r.id);
@@ -183,19 +185,20 @@ export function registerM4Routes(app: FastifyInstance, deps: M4RouteDeps): void 
           );
         }
         taskCount =
-          (await client.query("DELETE FROM tasks WHERE project_id = $1 AND user_id = $2", [
-            project.id,
-            userId,
-          ])).rowCount ?? 0;
+          (await client.query(
+            "DELETE FROM tasks WHERE user_id = $2 AND (project_id = $1 OR moment_id = ANY($3::uuid[]))",
+            [project.id, userId, momentIds],
+          )).rowCount ?? 0;
         actionCount =
-          (await client.query("DELETE FROM actions WHERE project_id = $1 AND user_id = $2", [
-            project.id,
-            userId,
-          ])).rowCount ?? 0;
+          (await client.query(
+            "DELETE FROM actions WHERE user_id = $2 AND (project_id = $1 OR moment_id = ANY($3::uuid[]))",
+            [project.id, userId, momentIds],
+          )).rowCount ?? 0;
         await client.query(
           "DELETE FROM context_moments WHERE project_id = $1 AND user_id = $2",
           [project.id, userId],
         );
+        entityCount = await deleteOrphanEntities(client, userId);
       }
       // Remaining references (if not deleting content) null out via FKs.
       await client.query("DELETE FROM projects WHERE id = $1", [project.id]);
@@ -209,6 +212,7 @@ export function registerM4Routes(app: FastifyInstance, deps: M4RouteDeps): void 
             deleted_moments: momentCount,
             deleted_tasks: taskCount,
             deleted_actions: actionCount,
+            deleted_entities: entityCount,
             deleted_media_objects: mediaResult.deleted,
             queued_media_deletions: mediaResult.queued,
             content_deleted: deleteMoments,
