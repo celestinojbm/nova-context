@@ -9,6 +9,7 @@ import type { FastifyInstance } from "fastify";
 import { requireAuth } from "./auth/plugin.js";
 import { redactFrames } from "./image-redaction.js";
 import type { Analytics } from "./analytics.js";
+import { deleteOrphanEntities } from "./orphan-entities.js";
 import type { OcrEngine } from "@nova/context-engine/visual-redaction";
 import type { MediaService } from "./media/media-service.js";
 import type pg from "pg";
@@ -205,9 +206,9 @@ export function registerM3Routes(app: FastifyInstance, deps: M3RouteDeps): void 
 
   /**
    * Delete (M3): removes the moment AND everything derived from it — tasks,
-   * actions, embeddings, entity mentions (FK cascade), memory items (FK
-   * cascade). The audit records THAT a deletion happened (host + counts),
-   * never the deleted content.
+   * actions, embeddings, entity mentions (FK cascade), entities left without
+   * mentions, memory items (FK cascade). The audit records THAT a deletion
+   * happened (host + counts), never the deleted content.
    */
   app.delete("/v1/context/moments/:id", async (req, reply) => {
     const params = z.object({ id: z.string().uuid() }).safeParse(req.params);
@@ -221,18 +222,20 @@ export function registerM3Routes(app: FastifyInstance, deps: M3RouteDeps): void 
     const moment = existing.rows[0];
     if (!moment) return reply.code(404).send({ error: "not_found" });
 
-    // M8: blobs first (rows cascade with the moment; objects don't).
-    // M9: blob failures tombstone into media_delete_queue instead of
-    // failing the user's delete or silently leaking the object.
-    const mediaResult = media
-      ? await media.deleteForMoments(userId, [moment.id])
-      : { deleted: 0, queued: 0 };
-
     const client = await db.connect();
     let deletedTasks = 0;
     let deletedActions = 0;
+    let mediaResult = { deleted: 0, queued: 0 };
     try {
       await client.query("BEGIN");
+      // Blocks concurrent inserts that reference the moment, so no derived row
+      // can slip in between the deletes below and end up detached by SET NULL.
+      await client.query("SELECT 1 FROM context_moments WHERE id = $1 FOR UPDATE", [moment.id]);
+      // M8: blobs before the rows cascade away (objects don't), and after the
+      // lock, so an image being registered right now is not missed.
+      // M9: blob failures tombstone into media_delete_queue instead of
+      // failing the user's delete or silently leaking the object.
+      if (media) mediaResult = await media.deleteForMoments(userId, [moment.id], client);
       deletedTasks =
         (await client.query("DELETE FROM tasks WHERE moment_id = $1 AND user_id = $2", [
           moment.id,
@@ -249,6 +252,7 @@ export function registerM3Routes(app: FastifyInstance, deps: M3RouteDeps): void 
       );
       // moment_media, entity_mentions, memory_items cascade via FK.
       await client.query("DELETE FROM context_moments WHERE id = $1", [moment.id]);
+      const deletedEntities = await deleteOrphanEntities(client, userId);
       await client.query(
         `INSERT INTO audit_log (user_id, event_type, subject_kind, subject_id, detail)
          VALUES ($1, 'moment.delete', 'moment', $2, $3)`,
@@ -259,6 +263,7 @@ export function registerM3Routes(app: FastifyInstance, deps: M3RouteDeps): void 
             url_host: safeHost(moment.source_meta),
             deleted_tasks: deletedTasks,
             deleted_actions: deletedActions,
+            deleted_entities: deletedEntities,
             deleted_media_objects: mediaResult.deleted,
             queued_media_deletions: mediaResult.queued,
           }),

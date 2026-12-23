@@ -132,7 +132,14 @@ export class MediaService {
           height,
           redactionState,
         ],
-      );
+      ).catch(async (err: unknown) => {
+        // FK violation: the moment was deleted while the blobs were being
+        // written, so no row will ever point at them.
+        if ((err as { code?: string }).code === "23503") {
+          await this.deleteBlobs(this.db, userId, thumb ? [storageKey, thumbKey] : [storageKey]);
+        }
+        throw err;
+      });
       refs.push(toRef(rows[0]!));
     }
     return refs;
@@ -189,13 +196,17 @@ export class MediaService {
    * moment; blobs need explicit removal). M9 hardening: a blob delete that
    * fails does NOT fail the user's delete and does NOT vanish — the key is
    * tombstoned into media_delete_queue and retried by `media:cleanup`.
+   *
+   * Callers inside a transaction pass their client: taking a second pool
+   * connection while holding row locks can exhaust the pool.
    */
   async deleteForMoments(
     userId: string,
     momentIds: string[],
+    db: pg.Pool | pg.PoolClient = this.db,
   ): Promise<{ deleted: number; queued: number }> {
     if (!momentIds.length) return { deleted: 0, queued: 0 };
-    const { rows } = await this.db.query<{ storage_key: string; thumb_key: string | null }>(
+    const { rows } = await db.query<{ storage_key: string; thumb_key: string | null }>(
       `SELECT storage_key, thumb_key FROM moment_media
        WHERE user_id = $1 AND moment_id = ANY($2::uuid[])`,
       [userId, momentIds],
@@ -204,29 +215,40 @@ export class MediaService {
     let queued = 0;
     for (const row of rows) {
       const keys = [row.storage_key, ...(row.thumb_key ? [row.thumb_key] : [])];
-      let objectOk = true;
-      for (const key of keys) {
-        try {
-          await this.store.delete(key);
-        } catch (err) {
-          objectOk = false;
-          queued += 1;
-          await this.enqueueBlobDelete(userId, key, (err as Error).message);
-        }
-      }
-      if (objectOk) deleted += 1;
+      const failed = await this.deleteBlobs(db, userId, keys);
+      queued += failed;
+      if (!failed) deleted += 1;
     }
     return { deleted, queued };
+  }
+
+  /** Deletes blobs, tombstoning the ones that fail. Returns how many failed. */
+  private async deleteBlobs(
+    db: pg.Pool | pg.PoolClient,
+    userId: string,
+    keys: string[],
+  ): Promise<number> {
+    let failed = 0;
+    for (const key of keys) {
+      try {
+        await this.store.delete(key);
+      } catch (err) {
+        failed += 1;
+        await this.enqueueBlobDelete(db, userId, key, (err as Error).message);
+      }
+    }
+    return failed;
   }
 
   /** Tombstone a blob whose delete failed; UNIQUE(storage_key) makes
    * repeated failures bump attempts instead of duplicating rows. */
   private async enqueueBlobDelete(
+    db: pg.Pool | pg.PoolClient,
     userId: string,
     storageKey: string,
     error: string,
   ): Promise<void> {
-    await this.db.query(
+    await db.query(
       `INSERT INTO media_delete_queue (user_id, storage_key, last_error)
        VALUES ($1, $2, $3)
        ON CONFLICT (storage_key) DO UPDATE SET
