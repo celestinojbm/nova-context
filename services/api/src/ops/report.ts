@@ -43,8 +43,8 @@ export interface AlphaReport {
   /** ROADMAP Horizon-2 success metrics (Thesis 1), same window; see ops/alpha-bar.ts. */
   alpha_bar: AlphaBar;
   /**
-   * ROADMAP Horizon-2 Thesis 2 (Live Context Mode) success metrics.
-   * See ops/live-bar.ts for definitions and the grounding_note caveat.
+   * MVP_SCOPE Thesis 2 (Live Context Mode) success metrics, same window.
+   * See ops/live-bar.ts for definitions, grounding_note and not_measured.
    */
   live_bar: LiveBar;
   warnings: string[];
@@ -104,7 +104,7 @@ export async function runAlphaReport(
 
   const [alphaBar, liveBar] = await Promise.all([
     computeAlphaBar(db, { days, includeSynthetic: opts.includeSynthetic ?? false }),
-    computeLiveBar(db, { days }),
+    computeLiveBar(db, { days, includeSynthetic: opts.includeSynthetic ?? false }),
   ]);
 
   const mediaBytes = Number(media.rows[0]!.bytes);

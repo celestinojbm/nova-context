@@ -187,15 +187,6 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
   5 de muestra): usuarios activos (≥25), capturas/usuario/semana (>3), capturas vinculadas a un
   proyecto **distinto del Inbox** (>40 %), p75 captura→acción confirmada (<30 s, medido en servidor:
   no incluye el tiempo del cliente antes de llegar a la API) y retención en semana 4 (>50 %).
-- **Live bar — Tesis 2 (ROADMAP Horizonte 2):** `ops:report` incluye `live_bar` con las dos métricas
-  de Modo Vivo del roadmap: tasa de guardado de sesiones (`live_save_rate` > 40 %; ratio de
-  `context_moments` con `source_mode='live_context'` entre `live_session_started` del periodo) y
-  tasa de groundedness (`live_grounding_rate` > 80 %; ratio de respuestas del modelo con
-  `grounding='grounded'` en `product_events`, proxy del rating de usuario hasta que se implemente
-  el thumbs-up/down). Código: `services/api/src/ops/live-bar.ts`. Aviso: `grounding_note:
-  "model_self_assessment"` en la respuesta documenta que es la autoevaluación del LLM, no la
-  calificación del usuario. Tests: `services/api/src/ops/live-bar.test.ts`,
-  `services/api/test/integration/alpha-bar.test.ts` (bloque `live_bar ...`).
   Añade la prueba de falsación de la teoría (`intent_split`): para capturas con y sin intención
   hablada, tasa de acción, de vínculo (sin Inbox) y de recuperación (alguna búsqueda con texto la
   devolvió en el top 10, `RETRIEVAL_TOP_K`; ver `moment_retrievals` arriba), de apertura
@@ -204,6 +195,15 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
   salvo `--include-synthetic`. Solo cuentas y ratios, sin contenido. Código:
   `services/api/src/ops/alpha-bar.ts`. Tests: `services/api/src/ops/alpha-bar.test.ts`,
   `services/api/test/integration/alpha-bar.test.ts`.
+- **Live bar — Tesis 2 (MVP_SCOPE §1):** `ops:report` incluye `live_bar` con dos de las tres
+  métricas de Modo Vivo: `live_save_rate` (> 40 %; sesiones con ≥1 momento guardado, distinguidas
+  por `payload.live_session.started_at`, entre `live_session_started`) y `live_grounding_rate`
+  (> 80 %; respuestas con `grounding='grounded'`). Esta última es la autoevaluación del LLM, no el
+  thumbs-up/down del usuario, que aún no existe (`grounding_note: "model_self_assessment"`). La
+  tercera, latencia mediana < 4 s, no está instrumentada: aparece en `not_measured` y el `verdict`
+  no la cubre. Misma ventana y población que `alpha_bar` (sin cuentas sintéticas salvo
+  `--include-synthetic`). Código: `services/api/src/ops/live-bar.ts`. Tests:
+  `services/api/src/ops/live-bar.test.ts`, `services/api/test/integration/alpha-bar.test.ts`.
 
 ### 14. Operación: health, readiness, estado, preflight, smoke, mantenimiento, heartbeat
 - **Archivos:** `services/api/src/app.ts` (`/healthz`, `/readyz`), `routes-ops.ts` (`/v1/ops/status`),

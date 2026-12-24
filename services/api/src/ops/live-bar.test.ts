@@ -10,7 +10,8 @@ import {
 const passing: LiveBarInputs = {
   window_days: 14,
   live_sessions_started: 20,
-  live_moments_saved: 10,     // 10/20 = 0.5 > 0.4
+  live_sessions_with_save: 10, // 10/20 = 0.5 > 0.4
+  live_moments_saved: 31,      // several saves per session: must not affect the rate
   live_questions_total: 40,
   live_questions_grounded: 36, // 36/40 = 0.9 > 0.8
 };
@@ -27,7 +28,7 @@ describe("evaluateLiveBar", () => {
   it("uses strict inequalities at the exact thresholds", () => {
     const bar = evaluateLiveBar({
       ...passing,
-      live_moments_saved: 8,  // exactly 0.4 — not "> 0.4"
+      live_sessions_with_save: 8, // exactly 0.4 — not "> 0.4"
       live_questions_grounded: 32, // exactly 0.8 — not "> 0.8"
     });
     expect(bar.metrics.live_save_rate.status).toBe("fail");
@@ -36,7 +37,7 @@ describe("evaluateLiveBar", () => {
   });
 
   it("reports `not_met` when save_rate is below the bar", () => {
-    const bar = evaluateLiveBar({ ...passing, live_moments_saved: 2 }); // 2/20 = 0.1
+    const bar = evaluateLiveBar({ ...passing, live_sessions_with_save: 2 }); // 2/20 = 0.1
     expect(bar.metrics.live_save_rate.status).toBe("fail");
     expect(bar.verdict).toBe("not_met");
   });
@@ -51,7 +52,7 @@ describe("evaluateLiveBar", () => {
     const bar = evaluateLiveBar({
       ...passing,
       live_sessions_started: LIVE_BAR_MIN_SAMPLE - 1,
-      live_moments_saved: 2,
+      live_sessions_with_save: 2,
     });
     expect(bar.metrics.live_save_rate.status).toBe("insufficient_data");
     // grounding may still have enough data
@@ -74,6 +75,7 @@ describe("evaluateLiveBar", () => {
     const bar = evaluateLiveBar({
       window_days: 14,
       live_sessions_started: 0,
+      live_sessions_with_save: 0,
       live_moments_saved: 0,
       live_questions_total: 0,
       live_questions_grounded: 0,
@@ -90,13 +92,14 @@ describe("evaluateLiveBar", () => {
     const bar = evaluateLiveBar(passing);
     expect(bar.detail).toMatchObject({
       live_sessions_started: 20,
-      live_moments_saved: 10,
+      live_sessions_with_save: 10,
+      live_moments_saved: 31,
       live_questions_total: 40,
       live_questions_grounded: 36,
     });
   });
 
-  it("surfaces the ROADMAP targets in each metric", () => {
+  it("surfaces the MVP_SCOPE targets in each metric", () => {
     const bar = evaluateLiveBar(passing);
     expect(bar.metrics.live_save_rate.target).toContain(
       String(LIVE_BAR_TARGETS.live_save_rate * 100),
@@ -104,6 +107,22 @@ describe("evaluateLiveBar", () => {
     expect(bar.metrics.live_grounding_rate.target).toContain(
       String(LIVE_BAR_TARGETS.live_grounding_rate * 100),
     );
+  });
+
+  it("judges the raw ratio, not the rounded one", () => {
+    const bar = evaluateLiveBar({
+      ...passing,
+      live_sessions_started: 2500,
+      live_sessions_with_save: 1001, // 0.4004: shown as 0.4, but above the bar
+      live_questions_total: 2500,
+      live_questions_grounded: 2001, // 0.8004: shown as 0.8, but above the bar
+    });
+    expect(bar.metrics.live_save_rate).toMatchObject({ value: 0.4, status: "pass" });
+    expect(bar.metrics.live_grounding_rate).toMatchObject({ value: 0.8, status: "pass" });
+  });
+
+  it("declares the Thesis 2 target it cannot measure", () => {
+    expect(evaluateLiveBar(passing).not_measured).toEqual(["live_answer_latency_p50"]);
   });
 
   it("window_days is passed through to the output", () => {
