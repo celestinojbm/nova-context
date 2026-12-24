@@ -5,6 +5,7 @@ import { buildApp } from "../../src/app.js";
 import { migrate } from "../../src/db/migrate.js";
 import { loadEnv } from "../../src/env.js";
 import { collectAlphaBarInputs, computeAlphaBar } from "../../src/ops/alpha-bar.js";
+import { collectLiveBarInputs, computeLiveBar } from "../../src/ops/live-bar.js";
 import { runAlphaReport } from "../../src/ops/report.js";
 import { createUser, type TestUser } from "./helpers.js";
 
@@ -356,5 +357,183 @@ describe.skipIf(!databaseUrl)("alpha bar (ROADMAP Horizon 2 metrics)", () => {
       "week4_retention",
     ]);
     expect(JSON.stringify(report.alpha_bar)).not.toContain(SECRET_TEXT);
+  });
+});
+
+/** Thesis 2 (Live Context Mode). Each test seeds and scopes to its own users. */
+describe.skipIf(!databaseUrl)("live_bar (MVP_SCOPE Thesis 2 metrics)", () => {
+  let db: pg.Pool;
+  const userIds: string[] = [];
+  const stamp = Date.now();
+
+  async function seedUser(domain = "test.local"): Promise<string> {
+    const { rows } = await db.query<{ id: string }>(
+      `INSERT INTO users (email) VALUES ($1) RETURNING id`,
+      [`live-bar-${stamp}-${userIds.length}@${domain}`],
+    );
+    userIds.push(rows[0]!.id);
+    return rows[0]!.id;
+  }
+
+  async function seedEvents(
+    userId: string,
+    event: string,
+    n: number,
+    opts: { props?: object; ageDays?: number } = {},
+  ): Promise<void> {
+    await db.query(
+      `INSERT INTO product_events (user_id, event, props, created_at)
+       SELECT $1, $2, $3, now() - make_interval(days => $4) FROM generate_series(1, $5::int)`,
+      [userId, event, JSON.stringify(opts.props ?? {}), opts.ageDays ?? 0, n],
+    );
+  }
+
+  async function seedSave(
+    userId: string,
+    startedAt: string | null,
+    opts: { sourceMode?: string; ageDays?: number } = {},
+  ): Promise<void> {
+    await db.query(
+      `INSERT INTO context_moments (user_id, source_mode, source_meta, payload, created_at)
+       VALUES ($1, $2, '{}', $3, now() - make_interval(days => $4))`,
+      [
+        userId,
+        opts.sourceMode ?? "live_context",
+        JSON.stringify(startedAt ? { live_session: { started_at: startedAt } } : {}),
+        opts.ageDays ?? 0,
+      ],
+    );
+  }
+
+  const session = (n: number): string => new Date(Date.UTC(2026, 0, 1, n)).toISOString();
+
+  beforeAll(async () => {
+    db = new pg.Pool({ connectionString: databaseUrl!, max: 3 });
+    await migrate(databaseUrl!);
+  });
+
+  afterAll(async () => {
+    await db.query(`DELETE FROM users WHERE id = ANY($1::uuid[])`, [userIds]);
+    await db.end();
+  });
+
+  it("is incomplete with no live activity", async () => {
+    const bar = await computeLiveBar(db, { days: 1, userIds: [await seedUser()] });
+    expect(bar.verdict).toBe("incomplete");
+    expect(bar.metrics.live_save_rate).toMatchObject({ value: null, sample: 0 });
+    expect(bar.metrics.live_grounding_rate).toMatchObject({ value: null, sample: 0 });
+  });
+
+  it("counts sessions with a save, not saved moments", async () => {
+    const user = await seedUser();
+    await seedEvents(user, "live_session_started", 10);
+    // One session saved 12 times, another once: 2 of 10 sessions, not 13 of 10.
+    for (let i = 0; i < 12; i++) await seedSave(user, session(1));
+    await seedSave(user, session(2));
+    await seedSave(user, session(3), { sourceMode: "instant_capture" });
+
+    const bar = await computeLiveBar(db, { days: 1, userIds: [user] });
+    expect(bar.detail).toMatchObject({
+      live_sessions_started: 10,
+      live_sessions_with_save: 2,
+      live_moments_saved: 13,
+    });
+    expect(bar.metrics.live_save_rate).toMatchObject({ value: 0.2, status: "fail" });
+  });
+
+  it("caps sessions with a save per user when start events are missing", async () => {
+    const [a, b, c] = [await seedUser(), await seedUser(), await seedUser()];
+    await seedEvents(a, "live_session_started", 1);
+    for (let i = 0; i < 4; i++) await seedSave(a, session(i)); // 3 starts lost
+    await seedEvents(b, "live_session_started", 5); // saved nothing
+    await seedSave(c, session(1)); // no start event at all
+
+    const inputs = await collectLiveBarInputs(db, { days: 1, userIds: [a, b, c] });
+    expect(inputs).toMatchObject({
+      live_sessions_started: 6,
+      live_sessions_with_save: 1,
+      live_moments_saved: 5,
+    });
+  });
+
+  it("counts moments without session metadata as one session", async () => {
+    const user = await seedUser();
+    await seedEvents(user, "live_session_started", 5);
+    for (let i = 0; i < 3; i++) await seedSave(user, null);
+    const inputs = await collectLiveBarInputs(db, { days: 1, userIds: [user] });
+    expect(inputs.live_sessions_with_save).toBe(1);
+  });
+
+  it("computes the grounding rate from live_question_asked props", async () => {
+    const user = await seedUser();
+    await seedEvents(user, "live_question_asked", 9, { props: { grounding: "grounded" } });
+    await seedEvents(user, "live_question_asked", 1, {
+      props: { grounding: "insufficient_context" },
+    });
+    const bar = await computeLiveBar(db, { days: 1, userIds: [user] });
+    expect(bar.metrics.live_grounding_rate).toMatchObject({
+      value: 0.9,
+      sample: 10,
+      status: "pass",
+    });
+  });
+
+  it("ignores activity outside the window", async () => {
+    const user = await seedUser();
+    await seedEvents(user, "live_session_started", 2);
+    await seedEvents(user, "live_session_started", 3, { ageDays: 10 });
+    await seedEvents(user, "live_question_asked", 4, {
+      ageDays: 10,
+      props: { grounding: "grounded" },
+    });
+    await seedSave(user, session(1), { ageDays: 10 });
+    expect(await collectLiveBarInputs(db, { days: 7, userIds: [user] })).toEqual({
+      window_days: 7,
+      live_sessions_started: 2,
+      live_sessions_with_save: 0,
+      live_moments_saved: 0,
+      live_questions_total: 0,
+      live_questions_grounded: 0,
+    });
+  });
+
+  it("excludes synthetic accounts by default and deleted users always", async () => {
+    const real = await seedUser();
+    const smoke = await seedUser("alpha.local");
+    const validate = await seedUser("nova-validate.invalid");
+    const deleted = await seedUser();
+    await db.query(`UPDATE users SET deleted_at = now() WHERE id = $1`, [deleted]);
+    const ids = [real, smoke, validate, deleted];
+    for (const id of ids) {
+      await seedEvents(id, "live_session_started", 1);
+      await seedEvents(id, "live_question_asked", 1, { props: { grounding: "grounded" } });
+      await seedSave(id, session(1));
+    }
+    const count = async (includeSynthetic: boolean) => {
+      const i = await collectLiveBarInputs(db, { days: 1, userIds: ids, includeSynthetic });
+      return [i.live_sessions_started, i.live_sessions_with_save, i.live_questions_total];
+    };
+    expect(await count(false)).toEqual([1, 1, 1]);
+    expect(await count(true)).toEqual([3, 3, 3]);
+  });
+
+  it("rejects an invalid window", async () => {
+    await expect(collectLiveBarInputs(db, { days: 0 })).rejects.toThrow(/positive integer/);
+  });
+
+  it("is part of ops:report and honours includeSynthetic", async () => {
+    const smoke = await seedUser("alpha.local");
+    await seedEvents(smoke, "live_session_started", 7);
+    const without = await runAlphaReport(db, { days: 1 });
+    const withSynthetic = await runAlphaReport(db, { days: 1, includeSynthetic: true });
+    expect(Object.keys(without.live_bar.metrics).sort()).toEqual([
+      "live_grounding_rate",
+      "live_save_rate",
+    ]);
+    expect(without.live_bar.grounding_note).toBe("model_self_assessment");
+    expect(
+      withSynthetic.live_bar.detail.live_sessions_started -
+        without.live_bar.detail.live_sessions_started,
+    ).toBeGreaterThanOrEqual(7);
   });
 });
