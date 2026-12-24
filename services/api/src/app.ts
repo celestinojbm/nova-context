@@ -316,6 +316,16 @@ export async function buildApp({
   // M5: every /v1 route runs behind the session middleware (fail closed);
   // the auth routes themselves carry the small public allowlist.
   registerAuth(app, db);
+  // Postgres text cannot hold U+0000, so a NUL (%00) in a query string that
+  // reaches a statement is a driver error (500). No parameter can legitimately
+  // carry one: reject it for every route. Runs after auth, so an
+  // unauthenticated request still gets its 401.
+  app.addHook("onRequest", async (req, reply) => {
+    const values = Object.values((req.query ?? {}) as Record<string, string | string[]>);
+    if (values.flat().some((v) => v.includes("\0"))) {
+      return reply.code(400).send({ error: "invalid_request" });
+    }
+  });
   // M7: credential-surface rate limiting — Redis-shared across instances
   // when REDIS_URL is set, in-memory otherwise.
   const rateLimiter = createRateLimiter(env.REDIS_URL, {

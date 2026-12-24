@@ -102,4 +102,18 @@ describe.skipIf(!databaseUrl)("M20: memory full-text ranking", () => {
   it("falls back to trigrams for typos", async () => {
     expect(await search("Mazdaa")).toContain("Su coche es un Mazda rojo");
   });
+
+  it("un byte NUL en q o en el slug no llega a Postgres (antes, 500)", async () => {
+    const status = async (method: "GET" | "PATCH" | "DELETE", url: string) =>
+      (
+        await u.inject({ method, url, ...(method === "PATCH" ? { payload: { slug: "otro" } } : {}) })
+      ).statusCode;
+    expect(await status("GET", "/v1/namespaces/asistente/claude/memory?q=co%00che")).toBe(400);
+    // El slug se decodifica dos veces: %2500 también acaba en NUL.
+    for (const slug of ["a%00", "a%2500"]) {
+      expect(await status("GET", `/v1/namespaces/${slug}/memory`), slug).toBe(404);
+      expect(await status("PATCH", `/v1/namespaces/${slug}`), slug).toBe(404);
+      expect(await status("DELETE", `/v1/namespaces/${slug}`), slug).toBe(404);
+    }
+  });
 });
