@@ -80,6 +80,59 @@ describe.skipIf(!databaseUrl)("M4: audit, analytics, export filters, project del
         true,
       );
     });
+
+    describe("con eventos en instantes conocidos", () => {
+      const EVENT = "test.audit.before";
+      const audit = (query: Record<string, string>) =>
+        inject({
+          method: "GET",
+          url: `/v1/audit?${new URLSearchParams({ event_type: EVENT, ...query }).toString()}`,
+        });
+
+      beforeAll(async () => {
+        for (const at of ["2026-03-10T11:59:59Z", "2026-03-10T12:00:00Z"]) {
+          await db.query(
+            "INSERT INTO audit_log (user_id, event_type, created_at) VALUES ($1, $2, $3)",
+            [userId, EVENT, at],
+          );
+        }
+      });
+
+      afterAll(async () => {
+        await db.query("DELETE FROM audit_log WHERE user_id = $1 AND event_type = $2", [
+          userId,
+          EVENT,
+        ]);
+      });
+
+      it("before es un límite exclusivo y respeta el offset horario", async () => {
+        expect((await audit({})).json().items).toHaveLength(2);
+        for (const before of ["2026-03-10T12:00:00Z", "2026-03-10T07:00:00-05:00"]) {
+          const res = await audit({ before });
+          expect(res.statusCode, before).toBe(200);
+          expect(
+            res.json().items.map((i: { created_at: string }) => i.created_at),
+            before,
+          ).toEqual(["2026-03-10T11:59:59.000Z"]);
+        }
+      });
+
+      it("un before que Postgres no admite es un 400, no un 500", async () => {
+        for (const before of [
+          "0000-01-01T00:00:00Z",
+          "2026-03-10T12:00:00-16:00",
+          "2026-03-10T12:00:00+23:59",
+          "2026-03-10T12:00:00+14:60",
+          `2026-03-10T12:00:00.${"1".repeat(200)}Z`,
+          "yesterday",
+          "",
+        ]) {
+          const res = await audit({ before });
+          expect(res.statusCode, before).toBe(400);
+          expect(res.json()).toEqual({ error: "invalid_request" });
+        }
+      });
+    });
   });
 
   describe("analytics events", () => {

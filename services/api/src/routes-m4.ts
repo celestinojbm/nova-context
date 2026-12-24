@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { requireAuth } from "./auth/plugin.js";
 import type pg from "pg";
 import { z } from "zod";
+import { instantParamSchema } from "@nova/schema";
 import { Analytics, productEventRequestSchema } from "./analytics.js";
 import type { MediaService } from "./media/media-service.js";
 import { deleteOrphanEntities } from "./orphan-entities.js";
@@ -69,7 +70,7 @@ export function registerM4Routes(app: FastifyInstance, deps: M4RouteDeps): void 
       .object({
         event_type: z.string().max(64).optional(),
         limit: z.coerce.number().int().min(1).max(500).default(100),
-        before: z.string().datetime({ offset: true }).optional(),
+        before: instantParamSchema.optional(),
       })
       .safeParse(req.query);
     if (!query.success) return reply.code(400).send({ error: "invalid_request" });

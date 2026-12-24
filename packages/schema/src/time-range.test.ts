@@ -43,6 +43,10 @@ describe("captured_after", () => {
     expect(at("2026-03-10T12:00:00+23:59")).toBe(false);
     expect(at("2026-03-10T12:00:00-16:00")).toBe(false);
     expect(at("2026-03-10T12:00:00-1600")).toBe(false);
+    expect(at("2026-03-10T12:00:00+14:60")).toBe(false);
+    expect(at("2026-03-10T12:00:00-0599")).toBe(false);
+    expect(at(`2026-03-10T12:00:00.${"1".repeat(200)}Z`)).toBe(false);
+    expect(at("2026-03-10T12:00:00.123456789Z")).toBe(true);
     expect(at("2026-03-10T12:00:00+15:59")).toBe(true);
     expect(at("0001-01-01T00:00:00Z")).toBe(true);
   });
