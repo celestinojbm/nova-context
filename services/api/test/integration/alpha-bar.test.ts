@@ -478,13 +478,38 @@ describe.skipIf(!databaseUrl)("live_bar (MVP_SCOPE Thesis 2 metrics)", () => {
     });
   });
 
+  it("takes the median latency across users, over answers with a usable latency_ms", async () => {
+    const [a, b] = [await seedUser(), await seedUser()];
+    for (const ms of [1000, 2000, 3000]) {
+      await seedEvents(a, "live_question_asked", 1, { props: { latency_ms: ms } });
+    }
+    for (const ms of [5000, 6000, 60000]) {
+      await seedEvents(b, "live_question_asked", 1, { props: { latency_ms: ms } });
+    }
+    // Before the prop existed, or posted by a client: neither counted nor fatal.
+    await seedEvents(a, "live_question_asked", 2, { props: { grounding: "grounded" } });
+    for (const bad of ["fast", "", true, -5, null]) {
+      await seedEvents(b, "live_question_asked", 1, { props: { latency_ms: bad } });
+    }
+    await seedEvents(b, "live_session_started", 1, { props: { latency_ms: 1 } });
+
+    const bar = await computeLiveBar(db, { days: 1, userIds: [a, b] });
+    expect(bar.metrics.live_answer_latency_p50_seconds).toEqual({
+      value: 4, // between 3 s and 5 s
+      target: "< 4s",
+      status: "fail",
+      sample: 6,
+    });
+    expect(bar.detail).toMatchObject({ live_questions_total: 13, live_answers_timed: 6 });
+  });
+
   it("ignores activity outside the window", async () => {
     const user = await seedUser();
     await seedEvents(user, "live_session_started", 2);
     await seedEvents(user, "live_session_started", 3, { ageDays: 10 });
     await seedEvents(user, "live_question_asked", 4, {
       ageDays: 10,
-      props: { grounding: "grounded" },
+      props: { grounding: "grounded", latency_ms: 900 },
     });
     await seedSave(user, session(1), { ageDays: 10 });
     expect(await collectLiveBarInputs(db, { days: 7, userIds: [user] })).toEqual({
@@ -494,6 +519,8 @@ describe.skipIf(!databaseUrl)("live_bar (MVP_SCOPE Thesis 2 metrics)", () => {
       live_moments_saved: 0,
       live_questions_total: 0,
       live_questions_grounded: 0,
+      live_answers_timed: 0,
+      live_answer_latency_p50_seconds: null,
     });
   });
 
@@ -527,6 +554,7 @@ describe.skipIf(!databaseUrl)("live_bar (MVP_SCOPE Thesis 2 metrics)", () => {
     const without = await runAlphaReport(db, { days: 1 });
     const withSynthetic = await runAlphaReport(db, { days: 1, includeSynthetic: true });
     expect(Object.keys(without.live_bar.metrics).sort()).toEqual([
+      "live_answer_latency_p50_seconds",
       "live_grounding_rate",
       "live_save_rate",
     ]);
