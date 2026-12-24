@@ -101,7 +101,7 @@ export function registerM3Routes(app: FastifyInstance, deps: M3RouteDeps): void 
         grounding: answer.grounding,
         frames: request.context.frames.length,
         // Thesis 2 latency (ops/live-bar.ts): ms since the API received the
-        // request, including frame redaction and the model call.
+        // request headers: body upload, frame redaction and the model call.
         latency_ms: Math.round(reply.elapsedTime),
       });
       return answer;

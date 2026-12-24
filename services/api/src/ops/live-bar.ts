@@ -29,9 +29,11 @@ import type pg from "pg";
  *     endpoint that does not exist yet. See `grounding_note`.
  *   - live_answer_latency_p50_seconds is the median of props.latency_ms, which
  *     routes-m3.ts writes for each ANSWERED question: from the API receiving
- *     the request to the answer being ready. It excludes the client's frame
- *     capture and the network, so it is a lower bound of what the user waits:
- *     a `fail` is conclusive, a narrow `pass` is not. Failed requests have no
+ *     the request headers to the answer being ready. That includes receiving
+ *     the body (the frames), so a slow client upload raises it. It excludes the
+ *     client's frame capture and the rest of the network time, so it is a lower
+ *     bound of what the user waits: a `fail` is conclusive (though not
+ *     necessarily the model's), a narrow `pass` is not. Failed requests have no
  *     event. Events from before the prop existed (or with a non-numeric or
  *     negative value: POST /v1/events accepts this event name from clients)
  *     are left out of the median and of its sample. See `latency_note`.
@@ -114,7 +116,7 @@ export interface LiveBar {
   grounding_note: "model_self_assessment";
   /**
    * "server_side_lower_bound": the latency excludes client frame capture and
-   * network time, so the user waits longer than this.
+   * network time other than the body upload, so the user waits longer than this.
    */
   latency_note: "server_side_lower_bound";
 }
