@@ -182,11 +182,20 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
   `services/api/src/analytics.ts`, `packages/schema/src/feedback.ts`, web `apps/web/app/audit/`.
 - **Tests:** `services/api/test/integration/{alpha-feedback,alpha-ops,alpha-blockers,m4}.test.ts`.
 - **Verificar:** `pnpm test:integration` (suites `alpha-*`).
-- **Alpha bar (ROADMAP Horizonte 2):** `ops:report` incluye `alpha_bar` con las cinco métricas
+- **Alpha bar — Tesis 1 (ROADMAP Horizonte 2):** `ops:report` incluye `alpha_bar` con las cinco métricas
   numéricas del roadmap y su estado (`pass` / `fail` / `insufficient_data`, este último con menos de
   5 de muestra): usuarios activos (≥25), capturas/usuario/semana (>3), capturas vinculadas a un
   proyecto **distinto del Inbox** (>40 %), p75 captura→acción confirmada (<30 s, medido en servidor:
   no incluye el tiempo del cliente antes de llegar a la API) y retención en semana 4 (>50 %).
+- **Live bar — Tesis 2 (ROADMAP Horizonte 2):** `ops:report` incluye `live_bar` con las dos métricas
+  de Modo Vivo del roadmap: tasa de guardado de sesiones (`live_save_rate` > 40 %; ratio de
+  `context_moments` con `source_mode='live_context'` entre `live_session_started` del periodo) y
+  tasa de groundedness (`live_grounding_rate` > 80 %; ratio de respuestas del modelo con
+  `grounding='grounded'` en `product_events`, proxy del rating de usuario hasta que se implemente
+  el thumbs-up/down). Código: `services/api/src/ops/live-bar.ts`. Aviso: `grounding_note:
+  "model_self_assessment"` en la respuesta documenta que es la autoevaluación del LLM, no la
+  calificación del usuario. Tests: `services/api/src/ops/live-bar.test.ts`,
+  `services/api/test/integration/alpha-bar.test.ts` (bloque `live_bar ...`).
   Añade la prueba de falsación de la teoría (`intent_split`): para capturas con y sin intención
   hablada, tasa de acción, de vínculo (sin Inbox) y de recuperación (alguna búsqueda con texto la
   devolvió en el top 10, `RETRIEVAL_TOP_K`; ver `moment_retrievals` arriba), de apertura

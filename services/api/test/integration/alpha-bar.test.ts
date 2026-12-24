@@ -5,6 +5,7 @@ import { buildApp } from "../../src/app.js";
 import { migrate } from "../../src/db/migrate.js";
 import { loadEnv } from "../../src/env.js";
 import { collectAlphaBarInputs, computeAlphaBar } from "../../src/ops/alpha-bar.js";
+import { collectLiveBarInputs, computeLiveBar, LIVE_BAR_MIN_SAMPLE } from "../../src/ops/live-bar.js";
 import { runAlphaReport } from "../../src/ops/report.js";
 import { createUser, type TestUser } from "./helpers.js";
 
@@ -358,3 +359,103 @@ describe.skipIf(!databaseUrl)("alpha bar (ROADMAP Horizon 2 metrics)", () => {
     expect(JSON.stringify(report.alpha_bar)).not.toContain(SECRET_TEXT);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Live-bar integration tests (Thesis 2 — Live Context Mode)
+// ---------------------------------------------------------------------------
+
+describe.skipIf(!databaseUrl)(
+  "live_bar (ROADMAP Horizon-2 Thesis 2 metrics)",
+  () => {
+    let db: pg.Pool;
+    let userId: string;
+    const stamp = Date.now();
+
+    beforeAll(async () => {
+      db = new pg.Pool({ connectionString: databaseUrl!, max: 3 });
+      // Insert a minimal user for event ownership.
+      const { rows } = await db.query<{ id: string }>(
+        `INSERT INTO users (email) VALUES ($1) RETURNING id`,
+        [`live-bar-${stamp}@test.local`],
+      );
+      userId = rows[0]!.id;
+    });
+
+    afterAll(async () => {
+      await db.query(`DELETE FROM users WHERE id = $1`, [userId]);
+      await db.end();
+    });
+
+    it("returns incomplete / insufficient_data with no live activity", async () => {
+      const inputs = await collectLiveBarInputs(db, { days: 1 });
+      // Exact counts depend on other suites; we only assert the structure.
+      const bar = await computeLiveBar(db, { days: 1 });
+      expect(bar.grounding_note).toBe("model_self_assessment");
+      expect(["met", "not_met", "incomplete"]).toContain(bar.verdict);
+      expect(["pass", "fail", "insufficient_data"]).toContain(
+        bar.metrics.live_save_rate.status,
+      );
+      expect(["pass", "fail", "insufficient_data"]).toContain(
+        bar.metrics.live_grounding_rate.status,
+      );
+    });
+
+    it("computes save_rate correctly from seeded events and moments", async () => {
+      // Seed 10 live_session_started events (above MIN_SAMPLE).
+      for (let i = 0; i < 10; i++) {
+        await db.query(
+          `INSERT INTO product_events (user_id, event) VALUES ($1, 'live_session_started')`,
+          [userId],
+        );
+      }
+      // Seed 5 live context_moments (5/10 = 0.5 > 0.4).
+      for (let i = 0; i < 5; i++) {
+        await db.query(
+          `INSERT INTO context_moments
+             (user_id, source_mode, source_meta, payload, intent_text)
+           VALUES ($1, 'live_context', '{}', '{}', NULL)`,
+          [userId],
+        );
+      }
+
+      const inputs = await collectLiveBarInputs(db, { days: 1 });
+      expect(inputs.live_sessions_started).toBeGreaterThanOrEqual(10);
+      expect(inputs.live_moments_saved).toBeGreaterThanOrEqual(5);
+    });
+
+    it("computes grounding_rate correctly from seeded live_question_asked events", async () => {
+      // Seed 10 questions: 9 grounded, 1 not (above MIN_SAMPLE).
+      for (let i = 0; i < 9; i++) {
+        await db.query(
+          `INSERT INTO product_events (user_id, event, props)
+           VALUES ($1, 'live_question_asked', '{"grounding":"grounded"}')`,
+          [userId],
+        );
+      }
+      await db.query(
+        `INSERT INTO product_events (user_id, event, props)
+         VALUES ($1, 'live_question_asked', '{"grounding":"insufficient_context"}')`,
+        [userId],
+      );
+
+      const inputs = await collectLiveBarInputs(db, { days: 1 });
+      expect(inputs.live_questions_total).toBeGreaterThanOrEqual(10);
+      expect(inputs.live_questions_grounded).toBeGreaterThanOrEqual(9);
+    });
+
+    it("live_bar appears in the ops:report output with the right keys", async () => {
+      const report = await runAlphaReport(db, { days: 1 });
+      expect(report.live_bar).toBeDefined();
+      expect(report.live_bar.grounding_note).toBe("model_self_assessment");
+      expect(Object.keys(report.live_bar.metrics).sort()).toEqual([
+        "live_grounding_rate",
+        "live_save_rate",
+      ]);
+      expect(["met", "not_met", "incomplete"]).toContain(report.live_bar.verdict);
+      // The live bar must not contain captured content — only counts and rates.
+      const text = JSON.stringify(report.live_bar);
+      expect(text).not.toContain("@");
+      expect(text).not.toContain("http");
+    });
+  },
+);

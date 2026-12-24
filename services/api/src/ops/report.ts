@@ -1,5 +1,6 @@
 import type pg from "pg";
 import { computeAlphaBar, type AlphaBar } from "./alpha-bar.js";
+import { computeLiveBar, type LiveBar } from "./live-bar.js";
 
 /**
  * M13 alpha usage report — the real-world feedback loop, aggregated.
@@ -39,8 +40,13 @@ export interface AlphaReport {
   }>;
   /** M14: triage counts across ALL feedback (not just the excerpt list). */
   feedback_by_category: Record<string, number>;
-  /** ROADMAP Horizon-2 success metrics, same window; see ops/alpha-bar.ts. */
+  /** ROADMAP Horizon-2 success metrics (Thesis 1), same window; see ops/alpha-bar.ts. */
   alpha_bar: AlphaBar;
+  /**
+   * ROADMAP Horizon-2 Thesis 2 (Live Context Mode) success metrics.
+   * See ops/live-bar.ts for definitions and the grounding_note caveat.
+   */
+  live_bar: LiveBar;
   warnings: string[];
   generated_at: string;
 }
@@ -96,10 +102,10 @@ export async function runAlphaReport(
     `SELECT category, count(*) AS n FROM alpha_feedback GROUP BY category`,
   );
 
-  const alphaBar = await computeAlphaBar(db, {
-    days,
-    includeSynthetic: opts.includeSynthetic ?? false,
-  });
+  const [alphaBar, liveBar] = await Promise.all([
+    computeAlphaBar(db, { days, includeSynthetic: opts.includeSynthetic ?? false }),
+    computeLiveBar(db, { days }),
+  ]);
 
   const mediaBytes = Number(media.rows[0]!.bytes);
   const pending = Number(pendingDeletes.rows[0]!.n);
@@ -163,6 +169,7 @@ export async function runAlphaReport(
       feedbackByCategory.rows.map((r) => [r.category, Number(r.n)]),
     ),
     alpha_bar: alphaBar,
+    live_bar: liveBar,
     warnings,
     generated_at: new Date().toISOString(),
   };
