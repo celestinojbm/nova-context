@@ -1,5 +1,6 @@
 import type pg from "pg";
 import { computeAlphaBar, type AlphaBar } from "./alpha-bar.js";
+import { computeHabitWeek4, type HabitWeek4 } from "./habit-week4.js";
 import { computeLiveBar, type LiveBar } from "./live-bar.js";
 
 /**
@@ -42,6 +43,8 @@ export interface AlphaReport {
   feedback_by_category: Record<string, number>;
   /** ROADMAP Horizon-2 success metrics (Thesis 1), same window; see ops/alpha-bar.ts. */
   alpha_bar: AlphaBar;
+  /** Week-4 habit signal over the signup cohort (not the window); see ops/habit-week4.ts. */
+  habit_week4: HabitWeek4;
   /**
    * MVP_SCOPE Thesis 2 (Live Context Mode) success metrics, same window.
    * See ops/live-bar.ts for definitions, grounding_note and not_measured.
@@ -102,8 +105,9 @@ export async function runAlphaReport(
     `SELECT category, count(*) AS n FROM alpha_feedback GROUP BY category`,
   );
 
-  const [alphaBar, liveBar] = await Promise.all([
+  const [alphaBar, habitWeek4, liveBar] = await Promise.all([
     computeAlphaBar(db, { days, includeSynthetic: opts.includeSynthetic ?? false }),
+    computeHabitWeek4(db, { includeSynthetic: opts.includeSynthetic ?? false }),
     computeLiveBar(db, { days, includeSynthetic: opts.includeSynthetic ?? false }),
   ]);
 
@@ -169,6 +173,7 @@ export async function runAlphaReport(
       feedbackByCategory.rows.map((r) => [r.category, Number(r.n)]),
     ),
     alpha_bar: alphaBar,
+    habit_week4: habitWeek4,
     live_bar: liveBar,
     warnings,
     generated_at: new Date().toISOString(),
