@@ -133,6 +133,20 @@ label {
   font-weight: 600;
   margin-bottom: 4px;
 }
+.qa-rating {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 12px;
+}
+.qa-rating button {
+  padding: 2px 8px;
+}
+.qa-rating button[aria-pressed="true"] {
+  border-color: #4f46e5;
+  background: #4f46e533;
+}
 .muted-small {
   font-size: 12px;
   opacity: 0.65;

@@ -1,5 +1,10 @@
 import { framesAllowed, LiveBuffer, type CaptureMode } from "@nova/context-engine";
-import { LIVE_LIMITS, type LiveAnswerResponse, type LiveQaExchange } from "@nova/schema";
+import {
+  LIVE_LIMITS,
+  type LiveAnswerRating,
+  type LiveAnswerResult,
+  type LiveQaExchange,
+} from "@nova/schema";
 import type { CreateContextMomentRequest } from "@nova/schema";
 import {
   extractPageContext,
@@ -22,6 +27,12 @@ import { authFetch, type ExtensionSettings } from "./api.js";
 const FRAME_INTERVAL_MS = 5_000;
 const TEXT_INTERVAL_MS = 10_000;
 
+/** A Q&A exchange as the panel shows it. `answerId` null = cannot be rated. */
+export interface RatedQaExchange extends LiveQaExchange {
+  answerId: string | null;
+  rating: LiveAnswerRating | null;
+}
+
 export interface LiveSessionState {
   active: boolean;
   startedAt: number;
@@ -29,7 +40,7 @@ export interface LiveSessionState {
   frames: number;
   texts: number;
   bytes: number;
-  qa: LiveQaExchange[];
+  qa: RatedQaExchange[];
   page: { url: string | null; title: string | null };
   lastError: string | null;
 }
@@ -43,6 +54,12 @@ export class LiveSession {
   private windowId: number | null = null;
   private page: PageContext | null = null;
   private lastError: string | null = null;
+  /** Kept beside the buffer, not in it: exchanges are resent as context and
+   * saved with moments, and neither should carry rating data. */
+  private ratings = new WeakMap<
+    LiveQaExchange,
+    { answerId: string; rating: LiveAnswerRating | null }
+  >();
   onUpdate: (() => void) | null = null;
   onExpired: (() => void) | null = null;
   captureMode: CaptureMode = "full";
@@ -61,7 +78,11 @@ export class LiveSession {
       frames: size.frames,
       texts: size.texts,
       bytes: size.bytes,
-      qa: this.buffer.recentQa(),
+      qa: this.buffer.recentQa().map((x) => ({
+        ...x,
+        answerId: this.ratings.get(x)?.answerId ?? null,
+        rating: this.ratings.get(x)?.rating ?? null,
+      })),
       page: { url: this.page?.url ?? null, title: this.page?.title ?? null },
       lastError: this.lastError,
     };
@@ -150,7 +171,7 @@ export class LiveSession {
   }
 
   /** Ask a question grounded in the current buffer. */
-  async ask(settings: ExtensionSettings, question: string): Promise<LiveAnswerResponse> {
+  async ask(settings: ExtensionSettings, question: string): Promise<LiveAnswerResult> {
     if (!this.buffer) throw new Error("No active live session.");
     // Fresh frame at question time so the answer sees "now".
     await this.sampleFrame();
@@ -173,14 +194,41 @@ export class LiveSession {
       throw new Error("Live Q&A is not enabled on the API (needs ANTHROPIC_API_KEY).");
     }
     if (!res.ok) throw new Error(`Live Q&A failed (${res.status}).`);
-    const answer = (await res.json()) as LiveAnswerResponse;
-    this.buffer.addQa({
+    const answer = (await res.json()) as LiveAnswerResult;
+    const exchange: LiveQaExchange = {
       question,
       answer: answer.answer,
       at: new Date().toISOString(),
-    });
+    };
+    this.buffer.addQa(exchange);
+    // Older APIs send no answer_id: those answers simply cannot be rated.
+    if (answer.answer_id) {
+      this.ratings.set(exchange, { answerId: answer.answer_id, rating: null });
+    }
     this.onUpdate?.();
     return answer;
+  }
+
+  /** Thumbs-up/down on one answer. The rating shows only once the API has
+   * recorded it; rating again replaces it. */
+  async rate(
+    settings: ExtensionSettings,
+    answerId: string,
+    rating: LiveAnswerRating,
+  ): Promise<void> {
+    const res = await authFetch(settings, `/v1/live/answers/${answerId}/rating`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ rating }),
+    });
+    if (!res.ok) throw new Error(`Rating not recorded (${res.status}).`);
+    const entry = this.buffer
+      ?.recentQa()
+      .map((x) => this.ratings.get(x))
+      .find((r) => r?.answerId === answerId);
+    if (!entry) return; // session ended, or the exchange left the buffer
+    entry.rating = rating;
+    this.onUpdate?.();
   }
 
   /** Build a Context Moment from the current segment ("save this"). */

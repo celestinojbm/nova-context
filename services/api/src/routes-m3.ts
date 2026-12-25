@@ -1,9 +1,12 @@
+import { randomUUID } from "node:crypto";
 import { redactDeep } from "@nova/context-engine";
 import type { LiveQaProvider } from "@nova/model-router";
 import {
+  liveAnswerRatingRequestSchema,
   liveAnswerRequestSchema,
   type ContextMoment,
   type LiveAnswerResponse,
+  type LiveAnswerResult,
 } from "@nova/schema";
 import type { FastifyInstance } from "fastify";
 import { requireAuth } from "./auth/plugin.js";
@@ -97,18 +100,44 @@ export function registerM3Routes(app: FastifyInstance, deps: M3RouteDeps): void 
           }),
         ],
       );
+      const answerId = analytics.enabled ? randomUUID() : null;
       analytics.track(userId, "live_question_asked", {
+        ...(answerId ? { answer_id: answerId } : {}),
         grounding: answer.grounding,
         frames: request.context.frames.length,
         // Thesis 2 latency (ops/live-bar.ts): ms since the API received the
         // request headers: body upload, frame redaction and the model call.
         latency_ms: Math.round(reply.elapsedTime),
       });
-      return answer;
+      const result: LiveAnswerResult = { ...answer, answer_id: answerId };
+      return result;
     } catch (err) {
       req.log.error({ err }, "live qa failed");
       return reply.code(502).send({ error: "live_qa_failed" });
     }
+  });
+
+  /**
+   * Thumbs-up/down on one live answer (MVP_SCOPE §1, Thesis 2: user-rated
+   * groundedness). Stores the rating only: the question and the answer are not
+   * kept server-side. Rating again replaces the previous one. 404 for an
+   * answer that is not the caller's, or was never recorded (analytics off).
+   */
+  app.post("/v1/live/answers/:id/rating", async (req, reply) => {
+    const params = z.object({ id: z.string().uuid() }).safeParse(req.params);
+    if (!params.success) return reply.code(404).send({ error: "not_found" });
+    const userId = requireAuth(req).userId;
+    const body = liveAnswerRatingRequestSchema.safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: "invalid_request" });
+
+    // Lowercase: the id is matched as text, and uuids are case-insensitive.
+    const found = await analytics.rateLiveAnswer(
+      userId,
+      params.data.id.toLowerCase(),
+      body.data.rating,
+    );
+    if (!found) return reply.code(404).send({ error: "not_found" });
+    return reply.code(204).send();
   });
 
   /**

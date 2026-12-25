@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { LiveAnswerRequest, LiveAnswerResponse } from "@nova/schema";
 import type { LiveQaProvider } from "@nova/model-router";
 import type { FastifyInstance } from "fastify";
@@ -6,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../../src/app.js";
 import { migrate } from "../../src/db/migrate.js";
 import { loadEnv } from "../../src/env.js";
-import { loginAsDevUser, type AuthedInject } from "./helpers.js";
+import { createUser, loginAsDevUser, type AuthedInject } from "./helpers.js";
 
 /**
  * M3 integration tests: capture-time redaction (storage, audit, enrichment
@@ -42,12 +43,14 @@ describe.skipIf(!databaseUrl)("M3: redaction, live Q&A, save-from-live, export/d
   async function makeApp(opts: {
     redaction?: "on" | "off";
     liveQa?: LiveQaProvider | null;
+    analytics?: "off";
   }): Promise<FastifyInstance> {
     const app = await buildApp({
       ocr: null,
       env: loadEnv({
         DATABASE_URL: databaseUrl,
         NOVA_REDACTION: opts.redaction ?? "on",
+        ...(opts.analytics ? { NOVA_ANALYTICS: opts.analytics } : {}),
       }),
       liveQa: opts.liveQa ?? null,
     });
@@ -279,6 +282,106 @@ describe.skipIf(!databaseUrl)("M3: redaction, live Q&A, save-from-live, export/d
           payload: { question: "what's the price of the enterprise tier?", context: {} },
         });
         expect(res.json().grounding).toBe("insufficient_context");
+      } finally {
+        await app.close();
+      }
+    });
+  });
+
+  describe("rating a live answer (Thesis 2: user-rated groundedness)", () => {
+    const fake: LiveQaProvider = {
+      name: "fake",
+      model: "fake-rating",
+      answer: () =>
+        Promise.resolve({ answer: "ok", grounding: "grounded", model: "fake-rating" }),
+    };
+
+    async function ask(as: AuthedInject): Promise<string> {
+      const res = await as({
+        method: "POST",
+        url: "/v1/live/answers",
+        payload: { question: "what is this?", context: {} },
+      });
+      expect(res.statusCode).toBe(200);
+      const id = res.json().answer_id as string;
+      // track() is fire-and-forget: wait for the row.
+      await vi.waitFor(async () => expect(await storedProps(id)).toHaveLength(1));
+      return id;
+    }
+
+    async function storedProps(answerId: string): Promise<Array<Record<string, unknown>>> {
+      const { rows } = await db.query(
+        `SELECT props FROM product_events WHERE props->>'answer_id' = $1`,
+        [answerId],
+      );
+      return rows.map((r) => r.props);
+    }
+
+    const rate = (as: AuthedInject, id: string, payload: object) =>
+      as({ method: "POST", url: `/v1/live/answers/${id}/rating`, payload });
+
+    it("stores one rating per answer, on its own event, and the last one wins", async () => {
+      const app = await makeApp({ liveQa: fake });
+      try {
+        const [id, other] = [await ask(inject), await ask(inject)];
+        expect(id).not.toBe(other);
+
+        expect((await rate(inject, id, { rating: "up" })).statusCode).toBe(204);
+        expect((await rate(inject, id.toUpperCase(), { rating: "down" })).statusCode).toBe(204);
+
+        const props = await storedProps(id);
+        expect(props).toHaveLength(1);
+        expect(props[0]).toMatchObject({ rating: "down", grounding: "grounded" });
+        expect(props[0]!.latency_ms).toEqual(expect.any(Number));
+        expect((await storedProps(other))[0]).not.toHaveProperty("rating");
+      } finally {
+        await app.close();
+      }
+    });
+
+    it("rejects a bad rating, an unknown answer and an anonymous caller", async () => {
+      const app = await makeApp({ liveQa: fake });
+      try {
+        const id = await ask(inject);
+        for (const payload of [{}, { rating: "meh" }, { rating: "up", note: "free text" }]) {
+          expect((await rate(inject, id, payload)).statusCode).toBe(400);
+        }
+        expect((await rate(inject, randomUUID(), { rating: "up" })).statusCode).toBe(404);
+        expect((await rate(inject, "not-a-uuid", { rating: "up" })).statusCode).toBe(404);
+        const anonymous = await app.inject({
+          method: "POST",
+          url: `/v1/live/answers/${id}/rating`,
+          payload: { rating: "up" },
+        });
+        expect(anonymous.statusCode).toBe(401);
+        expect((await storedProps(id))[0]).not.toHaveProperty("rating");
+      } finally {
+        await app.close();
+      }
+    });
+
+    it("answers 404 for another user's answer and leaves it unrated", async () => {
+      const app = await makeApp({ liveQa: fake });
+      try {
+        const id = await ask(inject);
+        const other = await createUser(app, "live-rating-other@test.local");
+        expect((await rate(other.inject, id, { rating: "down" })).statusCode).toBe(404);
+        expect((await storedProps(id))[0]).not.toHaveProperty("rating");
+      } finally {
+        await app.close();
+      }
+    });
+
+    it("hands out no answer_id when analytics is off", async () => {
+      const app = await makeApp({ liveQa: fake, analytics: "off" });
+      try {
+        const res = await inject({
+          method: "POST",
+          url: "/v1/live/answers",
+          payload: { question: "what is this?", context: {} },
+        });
+        expect(res.statusCode).toBe(200);
+        expect(res.json()).toMatchObject({ answer: "ok", answer_id: null });
       } finally {
         await app.close();
       }

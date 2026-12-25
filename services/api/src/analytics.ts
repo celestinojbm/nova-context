@@ -1,5 +1,6 @@
 import type pg from "pg";
 import { z } from "zod";
+import type { LiveAnswerRating } from "@nova/schema";
 
 /**
  * Privacy-preserving funnel instrumentation (M4). Structural guarantees:
@@ -51,7 +52,7 @@ export const productEventRequestSchema = z
 export class Analytics {
   constructor(
     private readonly db: pg.Pool,
-    private readonly enabled: boolean,
+    readonly enabled: boolean,
   ) {}
 
   /** Fire-and-forget; analytics must never break product flows. */
@@ -73,6 +74,28 @@ export class Analytics {
       .catch(() => {
         /* dropped on error, by design */
       });
+  }
+
+  /**
+   * User-rated groundedness (MVP_SCOPE §1, Thesis 2): store the thumbs-up/down
+   * on the answer's own `live_question_asked` event, so an answer has at most
+   * one rating and rating again replaces it. Resolves to false when the user
+   * has no such answer. Unlike `track` this rejects on a database error: the
+   * user pressed a button and must not be told it was recorded when it wasn't.
+   */
+  async rateLiveAnswer(
+    userId: string,
+    answerId: string,
+    rating: LiveAnswerRating,
+  ): Promise<boolean> {
+    if (!this.enabled) return false;
+    const { rowCount } = await this.db.query(
+      `UPDATE product_events
+       SET props = props || jsonb_build_object('rating', $3::text)
+       WHERE user_id = $1 AND event = 'live_question_asked' AND props->>'answer_id' = $2`,
+      [userId, answerId, rating],
+    );
+    return (rowCount ?? 0) > 0;
   }
 
   /**

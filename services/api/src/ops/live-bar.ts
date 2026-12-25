@@ -7,7 +7,8 @@ import type pg from "pg";
  * The three Thesis 2 targets:
  *   - live_save_rate      > 40% — share of live sessions that produce ≥1
  *                                 saved Context Moment.
- *   - live_grounding_rate > 80% — share of live answers that are grounded.
+ *   - live_user_groundedness > 80% — share of RATED live answers the user
+ *                                 gave a thumbs-up.
  *   - live_answer_latency_p50_seconds < 4s — median live-answer latency.
  *
  * Definitions (each one is a judgment call):
@@ -23,10 +24,15 @@ import type pg from "pg";
  *     Instead sessions-with-a-save is capped at the sessions started, PER
  *     USER: a start event that was lost, or that fell just before the window,
  *     can neither push the rate over 100% nor offset another user's sessions.
- *   - live_grounding_rate reflects the LLM's OWN self-assessment ("grounded"
- *     vs "insufficient_context", props.grounding, written by routes-m3.ts).
- *     The MVP_SCOPE metric is USER-rated thumbs-up/down, which needs an
- *     endpoint that does not exist yet. See `grounding_note`.
+ *   - live_user_groundedness counts props.rating ("up" | "down"), written by
+ *     POST /v1/live/answers/:id/rating on the answer's own event: one rating
+ *     per answer, the last one wins. Unrated answers are left out, so the rate
+ *     describes only the users who bother to rate; read it together with
+ *     detail.live_answers_rated / live_questions_total.
+ *   - proxy.live_grounding_rate is the LLM's OWN self-assessment ("grounded"
+ *     vs "insufficient_context", props.grounding). It is shown for comparison
+ *     and does NOT enter the verdict: the model vouching for itself is not the
+ *     MVP_SCOPE metric, and an honest "I can't tell" lowers it.
  *   - live_answer_latency_p50_seconds is the median of props.latency_ms, which
  *     routes-m3.ts writes for each ANSWERED question: from the API receiving
  *     the request headers to the answer being ready. That includes receiving
@@ -46,8 +52,8 @@ import type pg from "pg";
 export const LIVE_BAR_TARGETS = {
   /** > 40 %: share of sessions that produced ≥1 saved Context Moment. */
   live_save_rate: 0.4,
-  /** > 80 %: proxy for user-rated groundedness (model self-assessment). */
-  live_grounding_rate: 0.8,
+  /** > 80 %: thumbs-up among rated answers. */
+  live_user_groundedness: 0.8,
   /** < 4 s: median live-answer latency, measured in the API. */
   live_answer_latency_p50_seconds: 4,
 } as const;
@@ -70,6 +76,10 @@ export interface LiveBarInputs {
    * (numerator for the model-proxy grounding rate).
    */
   live_questions_grounded: number;
+  /** live_question_asked events the user rated (denominator). */
+  live_answers_rated: number;
+  /** Of those, rated thumbs-up (numerator). */
+  live_answers_rated_up: number;
   /** live_question_asked events with a usable latency_ms (sample). */
   live_answers_timed: number;
   /** Median of those, in seconds; null when there are none. */
@@ -91,13 +101,15 @@ export interface LiveBar {
   metrics: {
     /** > 40 %: live_sessions_with_save / live_sessions_started. */
     live_save_rate: LiveBarMetric;
-    /**
-     * > 80 %: proxy for user-rated groundedness.
-     * See grounding_note for the exact meaning.
-     */
-    live_grounding_rate: LiveBarMetric;
+    /** > 80 %: live_answers_rated_up / live_answers_rated. */
+    live_user_groundedness: LiveBarMetric;
     /** < 4 s: median, server-side. See latency_note. */
     live_answer_latency_p50_seconds: LiveBarMetric;
+  };
+  /** Informational: no target, not part of the verdict. */
+  proxy: {
+    /** live_questions_grounded / live_questions_total; see grounding_note. */
+    live_grounding_rate: { value: number | null; sample: number };
   };
   detail: {
     live_sessions_started: number;
@@ -105,13 +117,14 @@ export interface LiveBar {
     live_moments_saved: number;
     live_questions_total: number;
     live_questions_grounded: number;
+    live_answers_rated: number;
+    live_answers_rated_up: number;
     live_answers_timed: number;
   };
   /**
-   * "model_self_assessment": live_grounding_rate counts answers where the LLM
-   * reported grounding = "grounded" (not "insufficient_context").  This is a
-   * server-side proxy; the exact Thesis 2 metric (user thumbs-up/down) requires
-   * a future endpoint.
+   * "model_self_assessment": proxy.live_grounding_rate counts answers where the
+   * LLM reported grounding = "grounded" (not "insufficient_context"). The
+   * Thesis 2 metric is metrics.live_user_groundedness.
    */
   grounding_note: "model_self_assessment";
   /**
@@ -150,6 +163,8 @@ export function evaluateLiveBar(inputs: LiveBarInputs): LiveBar {
     live_moments_saved,
     live_questions_total,
     live_questions_grounded,
+    live_answers_rated,
+    live_answers_rated_up,
     live_answers_timed,
     live_answer_latency_p50_seconds,
   } = inputs;
@@ -163,11 +178,11 @@ export function evaluateLiveBar(inputs: LiveBarInputs): LiveBar {
     `> ${LIVE_BAR_TARGETS.live_save_rate * 100}%`,
     (v) => v > LIVE_BAR_TARGETS.live_save_rate,
   );
-  const groundingMetric = metric(
-    groundingRate,
-    live_questions_total,
-    `> ${LIVE_BAR_TARGETS.live_grounding_rate * 100}%`,
-    (v) => v > LIVE_BAR_TARGETS.live_grounding_rate,
+  const userGroundednessMetric = metric(
+    rawRatio(live_answers_rated_up, live_answers_rated),
+    live_answers_rated,
+    `> ${LIVE_BAR_TARGETS.live_user_groundedness * 100}%`,
+    (v) => v > LIVE_BAR_TARGETS.live_user_groundedness,
   );
 
   const latencyMetric = metric(
@@ -177,7 +192,7 @@ export function evaluateLiveBar(inputs: LiveBarInputs): LiveBar {
     (v) => v < LIVE_BAR_TARGETS.live_answer_latency_p50_seconds,
   );
 
-  const statuses = [saveMetric.status, groundingMetric.status, latencyMetric.status];
+  const statuses = [saveMetric.status, userGroundednessMetric.status, latencyMetric.status];
   let verdict: LiveBar["verdict"];
   if (statuses.every((s) => s === "pass")) {
     verdict = "met";
@@ -192,8 +207,14 @@ export function evaluateLiveBar(inputs: LiveBarInputs): LiveBar {
     verdict,
     metrics: {
       live_save_rate: saveMetric,
-      live_grounding_rate: groundingMetric,
+      live_user_groundedness: userGroundednessMetric,
       live_answer_latency_p50_seconds: latencyMetric,
+    },
+    proxy: {
+      live_grounding_rate: {
+        value: groundingRate === null ? null : round(groundingRate),
+        sample: live_questions_total,
+      },
     },
     detail: {
       live_sessions_started,
@@ -201,6 +222,8 @@ export function evaluateLiveBar(inputs: LiveBarInputs): LiveBar {
       live_moments_saved,
       live_questions_total,
       live_questions_grounded,
+      live_answers_rated,
+      live_answers_rated_up,
       live_answers_timed,
     },
     grounding_note: "model_self_assessment",
@@ -230,6 +253,8 @@ export async function collectLiveBarInputs(
     moments: string;
     questions: string;
     grounded: string;
+    rated: string;
+    rated_up: string;
     timed: string;
     latency_p50_ms: number | null;
   }>(
@@ -246,7 +271,11 @@ export async function collectLiveBarInputs(
         count(*) FILTER (WHERE e.event = 'live_session_started') AS started,
         count(*) FILTER (WHERE e.event = 'live_question_asked') AS questions,
         count(*) FILTER (WHERE e.event = 'live_question_asked'
-                         AND e.props->>'grounding' = 'grounded') AS grounded
+                         AND e.props->>'grounding' = 'grounded') AS grounded,
+        count(*) FILTER (WHERE e.event = 'live_question_asked'
+                         AND e.props->>'rating' IN ('up', 'down')) AS rated,
+        count(*) FILTER (WHERE e.event = 'live_question_asked'
+                         AND e.props->>'rating' = 'up') AS rated_up
       FROM product_events e JOIN pop ON pop.id = e.user_id
       WHERE e.event IN ('live_session_started', 'live_question_asked')
         AND e.created_at > now() - make_interval(days => $1::int)
@@ -277,6 +306,8 @@ export async function collectLiveBarInputs(
       coalesce(sum(saved.moments), 0) AS moments,
       coalesce(sum(ev.questions), 0) AS questions,
       coalesce(sum(ev.grounded), 0) AS grounded,
+      coalesce(sum(ev.rated), 0) AS rated,
+      coalesce(sum(ev.rated_up), 0) AS rated_up,
       (SELECT count(*) FROM timed) AS timed,
       (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY ms) FROM timed) AS latency_p50_ms
     FROM ev FULL JOIN saved ON saved.user_id = ev.user_id`,
@@ -291,6 +322,8 @@ export async function collectLiveBarInputs(
     live_moments_saved: Number(r.moments),
     live_questions_total: Number(r.questions),
     live_questions_grounded: Number(r.grounded),
+    live_answers_rated: Number(r.rated),
+    live_answers_rated_up: Number(r.rated_up),
     live_answers_timed: Number(r.timed),
     live_answer_latency_p50_seconds:
       r.latency_p50_ms === null ? null : Number(r.latency_p50_ms) / 1000,
