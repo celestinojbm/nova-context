@@ -3,6 +3,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { migrate } from "../../src/db/migrate.js";
 import { computeAlphaBar } from "../../src/ops/alpha-bar.js";
 import { collectHabitWeek4Inputs, computeHabitWeek4 } from "../../src/ops/habit-week4.js";
+import { runMaintenance } from "../../src/ops/maintenance.js";
+import type { ObjectStore } from "../../src/media/object-store.js";
 import { runAlphaReport } from "../../src/ops/report.js";
 
 /**
@@ -74,6 +76,7 @@ describe.skipIf(!databaseUrl)("habit_week4 (ROADMAP week-4 habit signal)", () =>
       capturing_users: 1,
       week4_captures: 2,
       capture_days: 2,
+      return_users: 1,
       return_days: 2,
       median_return_days: 2,
     });
@@ -154,6 +157,54 @@ describe.skipIf(!databaseUrl)("habit_week4 (ROADMAP week-4 habit signal)", () =>
     expect(
       await collectHabitWeek4Inputs(db, { userIds: ids, includeSynthetic: true }),
     ).toMatchObject({ eligible_users: 3, week4_captures: 3 });
+  });
+
+  it("leaves users whose week-4 events were pruned out of the return metrics", async () => {
+    // Ten years back and a nine-year horizon: the prune can only touch these users.
+    const YEAR = 365 * DAY;
+    const pruned: string[] = [];
+    for (let i = 0; i < 5; i++) pruned.push(await seedUser(10 * YEAR));
+    const recent = await seedUser();
+    for (const id of [...pruned, recent]) {
+      await capture(id, WEEK4 + 1);
+      for (let d = 0; d < 5; d++) await event(id, "extension_opened", WEEK4 + d * DAY + 1);
+    }
+    const userIds = [...pruned, recent];
+
+    const before = await computeHabitWeek4(db, { userIds });
+    expect(before.metrics.median_return_days).toMatchObject({ value: 5, sample: 6, status: "pass" });
+
+    const runIds: string[] = [];
+    const maintain = async (apply: boolean) => {
+      const { rows: known } = await db.query<{ id: string }>(`SELECT id FROM ops_maintenance_runs`);
+      // Media cleanup is not under test: a store that fails only fails that section.
+      await runMaintenance(db, {} as ObjectStore, { apply, pruneEventsDays: 9 * 365 });
+      const { rows } = await db.query<{ id: string }>(
+        `SELECT id FROM ops_maintenance_runs WHERE id <> ALL($1::uuid[])`,
+        [known.map((r) => r.id)],
+      );
+      runIds.push(...rows.map((r) => r.id));
+    };
+    try {
+      await maintain(false); // a dry run deletes nothing, so it excludes nobody
+      expect(await computeHabitWeek4(db, { userIds })).toEqual(before);
+
+      await maintain(true);
+      const after = await computeHabitWeek4(db, { userIds });
+      // Their habit did not change, only the evidence: no fail, no kill signal.
+      expect(after.kill_signal).toBeNull();
+      expect(after.metrics.median_return_days).toMatchObject({
+        value: 5,
+        sample: 1,
+        status: "insufficient_data",
+      });
+      expect(after.detail).toMatchObject({ return_users: 1, mean_return_days: 5 });
+      // Captures are not pruned: that metric keeps the whole cohort.
+      expect(after.metrics.captures_per_user).toEqual(before.metrics.captures_per_user);
+      expect(after.detail.eligible_users).toBe(6);
+    } finally {
+      await db.query(`DELETE FROM ops_maintenance_runs WHERE id = ANY($1::uuid[])`, [runIds]);
+    }
   });
 
   it("is part of ops:report, independent of --days, and honours includeSynthetic", async () => {

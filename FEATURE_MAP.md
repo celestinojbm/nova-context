@@ -168,7 +168,9 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
   que promedia una ventana móvil solo entre activos) y `median_return_days` (> 3 días distintos con una
   captura o una invocación de la extensión; MVP_SCOPE Tesis 1). `kill_signal` marca mediana < 1,5
   (MVP_SCOPE §9). No depende de `--days`; excluye cuentas sintéticas salvo `--include-synthetic`. Con
-  `NOVA_ANALYTICS=off` solo quedan los días con captura. Solo cuentas y medias. Código:
+  `NOVA_ANALYTICS=off` solo quedan los días con captura. Quien perdió eventos de su semana 4 por
+  `ops:maintenance --apply --prune-events-days=N` sale de `median_return_days` y de `kill_signal`
+  (`detail.return_users` es la muestra que queda). Solo cuentas y medias. Código:
   `services/api/src/ops/habit-week4.ts`. Tests: `services/api/src/ops/habit-week4.test.ts`,
   `services/api/test/integration/habit-week4.test.ts`.
 - **Recuperación (prueba de falsación, THEORY §6):** cada búsqueda **con texto** en

@@ -6,6 +6,7 @@ const inputs = (over: Partial<HabitWeek4Inputs> = {}): HabitWeek4Inputs => ({
   capturing_users: 10,
   week4_captures: 40,
   capture_days: 35,
+  return_users: 10,
   return_days: 40,
   median_return_days: 4,
   ...over,
@@ -27,6 +28,7 @@ describe("evaluateHabitWeek4", () => {
       eligible_users: 10,
       capturing_users: 10,
       week4_captures: 40,
+      return_users: 10,
       mean_return_days: 4,
       mean_capture_days: 3.5,
     });
@@ -51,12 +53,26 @@ describe("evaluateHabitWeek4", () => {
 
   it("reports a small cohort as insufficient and gives no kill signal", () => {
     const bar = evaluateHabitWeek4(
-      inputs({ eligible_users: 4, week4_captures: 0, median_return_days: 0 }),
+      inputs({ eligible_users: 4, return_users: 4, week4_captures: 0, median_return_days: 0 }),
     );
     expect(bar.verdict).toBe("incomplete");
     expect(bar.metrics.captures_per_user.status).toBe("insufficient_data");
     expect(bar.metrics.median_return_days.status).toBe("insufficient_data");
     expect(bar.kill_signal).toBeNull();
+  });
+
+  it("judges return days only on users whose events were not pruned", () => {
+    const bar = evaluateHabitWeek4(
+      inputs({ return_users: 4, return_days: 4, median_return_days: 1 }),
+    );
+    expect(bar.metrics.captures_per_user).toMatchObject({ status: "pass", sample: 10 });
+    expect(bar.metrics.median_return_days).toMatchObject({
+      status: "insufficient_data",
+      sample: 4,
+    });
+    expect(bar.kill_signal).toBeNull();
+    expect(bar.verdict).toBe("incomplete");
+    expect(bar.detail).toMatchObject({ mean_return_days: 1, mean_capture_days: 3.5 });
   });
 
   it("has no values with an empty cohort", () => {
@@ -66,6 +82,7 @@ describe("evaluateHabitWeek4", () => {
         capturing_users: 0,
         week4_captures: 0,
         capture_days: 0,
+        return_users: 0,
         return_days: 0,
         median_return_days: null,
       }),
