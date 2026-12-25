@@ -2,14 +2,13 @@ import type pg from "pg";
 
 /**
  * Horizon-2 Thesis 2 (Live Context Mode) success metrics — docs/MVP_SCOPE.md
- * §1, Thesis 2. Counts and ratios ONLY — no captured content, no ids.
+ * §1, Thesis 2. Counts, ratios and seconds ONLY — no captured content, no ids.
  *
- * Two of the three Thesis 2 targets are computed here:
+ * The three Thesis 2 targets:
  *   - live_save_rate      > 40% — share of live sessions that produce ≥1
  *                                 saved Context Moment.
  *   - live_grounding_rate > 80% — share of live answers that are grounded.
- * The third (median live-answer latency < 4s) is not instrumented anywhere
- * yet; it is listed in `not_measured`, and `verdict` does not cover it.
+ *   - live_answer_latency_p50_seconds < 4s — median live-answer latency.
  *
  * Definitions (each one is a judgment call):
  *   - Population and window: same as alpha-bar.ts (non-deleted users,
@@ -28,6 +27,16 @@ import type pg from "pg";
  *     vs "insufficient_context", props.grounding, written by routes-m3.ts).
  *     The MVP_SCOPE metric is USER-rated thumbs-up/down, which needs an
  *     endpoint that does not exist yet. See `grounding_note`.
+ *   - live_answer_latency_p50_seconds is the median of props.latency_ms, which
+ *     routes-m3.ts writes for each ANSWERED question: from the API receiving
+ *     the request headers to the answer being ready. That includes receiving
+ *     the body (the frames), so a slow client upload raises it. It excludes the
+ *     client's frame capture and the rest of the network time, so it is a lower
+ *     bound of what the user waits: a `fail` is conclusive (though not
+ *     necessarily the model's), a narrow `pass` is not. Failed requests have no
+ *     event. Events from before the prop existed (or with a non-numeric or
+ *     negative value: POST /v1/events accepts this event name from clients)
+ *     are left out of the median and of its sample. See `latency_note`.
  *
  * Same two layers as alpha-bar.ts, so the verdict logic is unit-testable
  * without Postgres: `collectLiveBarInputs` runs the SQL, `evaluateLiveBar`
@@ -39,6 +48,8 @@ export const LIVE_BAR_TARGETS = {
   live_save_rate: 0.4,
   /** > 80 %: proxy for user-rated groundedness (model self-assessment). */
   live_grounding_rate: 0.8,
+  /** < 4 s: median live-answer latency, measured in the API. */
+  live_answer_latency_p50_seconds: 4,
 } as const;
 
 /** Below this sample size a ratio is reported as insufficient_data. */
@@ -59,6 +70,10 @@ export interface LiveBarInputs {
    * (numerator for the model-proxy grounding rate).
    */
   live_questions_grounded: number;
+  /** live_question_asked events with a usable latency_ms (sample). */
+  live_answers_timed: number;
+  /** Median of those, in seconds; null when there are none. */
+  live_answer_latency_p50_seconds: number | null;
 }
 
 export type LiveBarStatus = "pass" | "fail" | "insufficient_data";
@@ -72,7 +87,6 @@ export interface LiveBarMetric {
 
 export interface LiveBar {
   window_days: number;
-  /** Over `metrics` only; see `not_measured`. */
   verdict: "met" | "not_met" | "incomplete";
   metrics: {
     /** > 40 %: live_sessions_with_save / live_sessions_started. */
@@ -82,6 +96,8 @@ export interface LiveBar {
      * See grounding_note for the exact meaning.
      */
     live_grounding_rate: LiveBarMetric;
+    /** < 4 s: median, server-side. See latency_note. */
+    live_answer_latency_p50_seconds: LiveBarMetric;
   };
   detail: {
     live_sessions_started: number;
@@ -89,6 +105,7 @@ export interface LiveBar {
     live_moments_saved: number;
     live_questions_total: number;
     live_questions_grounded: number;
+    live_answers_timed: number;
   };
   /**
    * "model_self_assessment": live_grounding_rate counts answers where the LLM
@@ -97,8 +114,11 @@ export interface LiveBar {
    * a future endpoint.
    */
   grounding_note: "model_self_assessment";
-  /** Thesis 2 targets with no data source yet, so `verdict` ignores them. */
-  not_measured: ["live_answer_latency_p50"];
+  /**
+   * "server_side_lower_bound": the latency excludes client frame capture and
+   * network time other than the body upload, so the user waits longer than this.
+   */
+  latency_note: "server_side_lower_bound";
 }
 
 const round = (n: number, places = 3): number => {
@@ -130,6 +150,8 @@ export function evaluateLiveBar(inputs: LiveBarInputs): LiveBar {
     live_moments_saved,
     live_questions_total,
     live_questions_grounded,
+    live_answers_timed,
+    live_answer_latency_p50_seconds,
   } = inputs;
 
   const saveRate = rawRatio(live_sessions_with_save, live_sessions_started);
@@ -148,7 +170,14 @@ export function evaluateLiveBar(inputs: LiveBarInputs): LiveBar {
     (v) => v > LIVE_BAR_TARGETS.live_grounding_rate,
   );
 
-  const statuses = [saveMetric.status, groundingMetric.status];
+  const latencyMetric = metric(
+    live_answer_latency_p50_seconds,
+    live_answers_timed,
+    `< ${LIVE_BAR_TARGETS.live_answer_latency_p50_seconds}s`,
+    (v) => v < LIVE_BAR_TARGETS.live_answer_latency_p50_seconds,
+  );
+
+  const statuses = [saveMetric.status, groundingMetric.status, latencyMetric.status];
   let verdict: LiveBar["verdict"];
   if (statuses.every((s) => s === "pass")) {
     verdict = "met";
@@ -164,6 +193,7 @@ export function evaluateLiveBar(inputs: LiveBarInputs): LiveBar {
     metrics: {
       live_save_rate: saveMetric,
       live_grounding_rate: groundingMetric,
+      live_answer_latency_p50_seconds: latencyMetric,
     },
     detail: {
       live_sessions_started,
@@ -171,9 +201,10 @@ export function evaluateLiveBar(inputs: LiveBarInputs): LiveBar {
       live_moments_saved,
       live_questions_total,
       live_questions_grounded,
+      live_answers_timed,
     },
     grounding_note: "model_self_assessment",
-    not_measured: ["live_answer_latency_p50"],
+    latency_note: "server_side_lower_bound",
   };
 }
 
@@ -199,6 +230,8 @@ export async function collectLiveBarInputs(
     moments: string;
     questions: string;
     grounded: string;
+    timed: string;
+    latency_p50_ms: number | null;
   }>(
     `WITH pop AS (
       SELECT u.id FROM users u
@@ -219,6 +252,16 @@ export async function collectLiveBarInputs(
         AND e.created_at > now() - make_interval(days => $1::int)
       GROUP BY e.user_id
     ),
+    -- CASE, not AND: only it guarantees the cast never sees a non-number.
+    timed AS (
+      SELECT ms FROM (
+        SELECT CASE WHEN jsonb_typeof(e.props->'latency_ms') = 'number'
+                    THEN (e.props->>'latency_ms')::float8 END AS ms
+        FROM product_events e JOIN pop ON pop.id = e.user_id
+        WHERE e.event = 'live_question_asked'
+          AND e.created_at > now() - make_interval(days => $1::int)
+      ) t WHERE ms >= 0
+    ),
     saved AS (
       SELECT m.user_id,
         count(*) AS moments,
@@ -233,7 +276,9 @@ export async function collectLiveBarInputs(
       coalesce(sum(least(coalesce(ev.started, 0), coalesce(saved.sessions, 0))), 0) AS with_save,
       coalesce(sum(saved.moments), 0) AS moments,
       coalesce(sum(ev.questions), 0) AS questions,
-      coalesce(sum(ev.grounded), 0) AS grounded
+      coalesce(sum(ev.grounded), 0) AS grounded,
+      (SELECT count(*) FROM timed) AS timed,
+      (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY ms) FROM timed) AS latency_p50_ms
     FROM ev FULL JOIN saved ON saved.user_id = ev.user_id`,
     [days, opts.includeSynthetic ?? false, opts.userIds ?? null],
   );
@@ -246,6 +291,9 @@ export async function collectLiveBarInputs(
     live_moments_saved: Number(r.moments),
     live_questions_total: Number(r.questions),
     live_questions_grounded: Number(r.grounded),
+    live_answers_timed: Number(r.timed),
+    live_answer_latency_p50_seconds:
+      r.latency_p50_ms === null ? null : Number(r.latency_p50_ms) / 1000,
   };
 }
 

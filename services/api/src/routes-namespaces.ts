@@ -96,6 +96,8 @@ const ASSIGN_ORPHAN_FACTS_SQL = `UPDATE memory_items mi SET namespace_id = COALE
                            WHERE n.project_id = m.project_id AND n.user_id = mi.user_id))`;
 
 async function findNamespace(db: pg.Pool, userId: string, slug: string): Promise<NamespaceRow | null> {
+  // No stored slug has a NUL, and Postgres rejects the parameter (a 500).
+  if (slug.includes("\0")) return null;
   const { rows } = await db.query<NamespaceRow>(
     `SELECT n.id, n.slug, n.kind, n.project_id, COALESCE(p.local_only, false) AS local_only, n.created_at
      FROM memory_namespaces n LEFT JOIN projects p ON p.id = n.project_id

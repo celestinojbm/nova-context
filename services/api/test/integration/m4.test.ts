@@ -81,6 +81,18 @@ describe.skipIf(!databaseUrl)("M4: audit, analytics, export filters, project del
       );
     });
 
+    it("un byte NUL (%00) en un parámetro es un 400, no un 500", async () => {
+      for (const qs of ["event_type=%00", "event_type=cap%00ture", "event_type=a&event_type=%00", "before=%00", "limit=%00"]) {
+        const res = await inject({ method: "GET", url: `/v1/audit?${qs}` });
+        expect(res.statusCode, qs).toBe(400);
+        expect(res.json(), qs).toEqual({ error: "invalid_request" });
+      }
+      // El texto literal "%00" (escapado) no es un NUL: sigue siendo válido.
+      expect((await inject({ method: "GET", url: "/v1/audit?event_type=%2500" })).statusCode).toBe(200);
+      // Sin sesión manda el 401, no la validación.
+      expect((await app.inject({ method: "GET", url: "/v1/audit?event_type=%00" })).statusCode).toBe(401);
+    });
+
     describe("con eventos en instantes conocidos", () => {
       const EVENT = "test.audit.before";
       const audit = (query: Record<string, string>) =>

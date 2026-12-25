@@ -2,7 +2,7 @@ import type { LiveAnswerRequest, LiveAnswerResponse } from "@nova/schema";
 import type { LiveQaProvider } from "@nova/model-router";
 import type { FastifyInstance } from "fastify";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../../src/app.js";
 import { migrate } from "../../src/db/migrate.js";
 import { loadEnv } from "../../src/env.js";
@@ -216,6 +216,45 @@ describe.skipIf(!databaseUrl)("M3: redaction, live Q&A, save-from-live, export/d
         expect(audit.rows[0].detail.frames).toBe(1);
         expect(detail).not.toContain("what page is this");
         expect(detail).not.toContain("Quantum Widgets");
+      } finally {
+        await app.close();
+      }
+    });
+
+    it("records how long the answer took, for the Thesis 2 latency bar", async () => {
+      const DELAY_MS = 150;
+      const fake: LiveQaProvider = {
+        name: "fake",
+        model: "fake-latency",
+        answer: async () => {
+          await new Promise((r) => setTimeout(r, DELAY_MS));
+          return { answer: "ok", grounding: "grounded", model: "fake-latency" };
+        },
+      };
+      const { rows: before } = await db.query("SELECT now() AS t");
+      const app = await makeApp({ liveQa: fake });
+      try {
+        const sentAt = performance.now();
+        const res = await inject({
+          method: "POST",
+          url: "/v1/live/answers",
+          payload: { question: "how long?", context: {} },
+        });
+        const elapsed = performance.now() - sentAt;
+        expect(res.statusCode).toBe(200);
+        // track() is fire-and-forget: wait for the row.
+        const props = await vi.waitFor(async () => {
+          const { rows } = await db.query(
+            `SELECT props FROM product_events
+             WHERE event = 'live_question_asked' AND created_at >= $1`,
+            [before[0].t],
+          );
+          expect(rows).toHaveLength(1);
+          return rows[0].props;
+        });
+        expect(Number.isInteger(props.latency_ms)).toBe(true);
+        expect(props.latency_ms).toBeGreaterThanOrEqual(DELAY_MS - 5); // timer slack
+        expect(props.latency_ms).toBeLessThanOrEqual(Math.ceil(elapsed));
       } finally {
         await app.close();
       }

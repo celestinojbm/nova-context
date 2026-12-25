@@ -44,7 +44,7 @@ export interface AlphaReport {
   alpha_bar: AlphaBar;
   /**
    * MVP_SCOPE Thesis 2 (Live Context Mode) success metrics, same window.
-   * See ops/live-bar.ts for definitions, grounding_note and not_measured.
+   * See ops/live-bar.ts for definitions, grounding_note and latency_note.
    */
   live_bar: LiveBar;
   warnings: string[];

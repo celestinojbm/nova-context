@@ -195,15 +195,21 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
   salvo `--include-synthetic`. Solo cuentas y ratios, sin contenido. Código:
   `services/api/src/ops/alpha-bar.ts`. Tests: `services/api/src/ops/alpha-bar.test.ts`,
   `services/api/test/integration/alpha-bar.test.ts`.
-- **Live bar — Tesis 2 (MVP_SCOPE §1):** `ops:report` incluye `live_bar` con dos de las tres
+- **Live bar — Tesis 2 (MVP_SCOPE §1):** `ops:report` incluye `live_bar` con las tres
   métricas de Modo Vivo: `live_save_rate` (> 40 %; sesiones con ≥1 momento guardado, distinguidas
-  por `payload.live_session.started_at`, entre `live_session_started`) y `live_grounding_rate`
-  (> 80 %; respuestas con `grounding='grounded'`). Esta última es la autoevaluación del LLM, no el
+  por `payload.live_session.started_at`, entre `live_session_started`), `live_grounding_rate`
+  (> 80 %; respuestas con `grounding='grounded'`) y `live_answer_latency_p50_seconds` (< 4 s; mediana
+  de `latency_ms` en `live_question_asked`). La segunda es la autoevaluación del LLM, no el
   thumbs-up/down del usuario, que aún no existe (`grounding_note: "model_self_assessment"`). La
-  tercera, latencia mediana < 4 s, no está instrumentada: aparece en `not_measured` y el `verdict`
-  no la cubre. Misma ventana y población que `alpha_bar` (sin cuentas sintéticas salvo
-  `--include-synthetic`). Código: `services/api/src/ops/live-bar.ts`. Tests:
-  `services/api/src/ops/live-bar.test.ts`, `services/api/test/integration/alpha-bar.test.ts`.
+  latencia se mide en la API desde que llegan las cabeceras: incluye la subida del cuerpo (los
+  frames), pero no la captura en el cliente ni el resto de la red, así que es una cota inferior
+  (`latency_note: "server_side_lower_bound"`); los eventos anteriores a la instrumentación no
+  cuentan y, sin 5 respuestas medidas, el `verdict` no puede ser `met`. Misma ventana y población
+  que `alpha_bar` (sin cuentas sintéticas salvo `--include-synthetic`). Código: `services/api/src/ops/live-bar.ts`. Tests:
+  `services/api/src/ops/live-bar.test.ts`, `services/api/test/integration/{alpha-bar,m3}.test.ts`.
+- **Byte NUL (`%00`) en la query:** cualquier ruta autenticada responde `400 invalid_request` (hook en
+  `services/api/src/app.ts`), porque Postgres no lo admite en texto; en el slug de un namespace es un 404.
+  Tests: `m4.test.ts` (auditoría), `m20-memory-fts.test.ts` (namespaces).
 
 ### 14. Operación: health, readiness, estado, preflight, smoke, mantenimiento, heartbeat
 - **Archivos:** `services/api/src/app.ts` (`/healthz`, `/readyz`), `routes-ops.ts` (`/v1/ops/status`),

@@ -6,7 +6,7 @@ import {
   type LiveBarInputs,
 } from "./live-bar.js";
 
-/** Inputs that clear both Thesis 2 bars (docs/MVP_SCOPE.md §1). */
+/** Inputs that clear the three Thesis 2 bars (docs/MVP_SCOPE.md §1). */
 const passing: LiveBarInputs = {
   window_days: 14,
   live_sessions_started: 20,
@@ -14,6 +14,8 @@ const passing: LiveBarInputs = {
   live_moments_saved: 31,      // several saves per session: must not affect the rate
   live_questions_total: 40,
   live_questions_grounded: 36, // 36/40 = 0.9 > 0.8
+  live_answers_timed: 38,      // two answers predate the latency prop
+  live_answer_latency_p50_seconds: 2.5, // < 4
 };
 
 describe("evaluateLiveBar", () => {
@@ -22,7 +24,14 @@ describe("evaluateLiveBar", () => {
     expect(bar.verdict).toBe("met");
     expect(bar.metrics.live_save_rate).toMatchObject({ value: 0.5, status: "pass" });
     expect(bar.metrics.live_grounding_rate).toMatchObject({ value: 0.9, status: "pass" });
+    expect(bar.metrics.live_answer_latency_p50_seconds).toEqual({
+      value: 2.5,
+      target: "< 4s",
+      status: "pass",
+      sample: 38,
+    });
     expect(bar.grounding_note).toBe("model_self_assessment");
+    expect(bar.latency_note).toBe("server_side_lower_bound");
   });
 
   it("uses strict inequalities at the exact thresholds", () => {
@@ -30,10 +39,27 @@ describe("evaluateLiveBar", () => {
       ...passing,
       live_sessions_with_save: 8, // exactly 0.4 — not "> 0.4"
       live_questions_grounded: 32, // exactly 0.8 — not "> 0.8"
+      live_answer_latency_p50_seconds: 4, // exactly 4 — not "< 4"
     });
     expect(bar.metrics.live_save_rate.status).toBe("fail");
     expect(bar.metrics.live_grounding_rate.status).toBe("fail");
+    expect(bar.metrics.live_answer_latency_p50_seconds.status).toBe("fail");
     expect(bar.verdict).toBe("not_met");
+  });
+
+  it("reports `not_met` when only the latency misses the bar", () => {
+    const bar = evaluateLiveBar({ ...passing, live_answer_latency_p50_seconds: 6.2 });
+    expect(bar.metrics.live_answer_latency_p50_seconds).toMatchObject({
+      value: 6.2,
+      status: "fail",
+    });
+    expect(bar.verdict).toBe("not_met");
+  });
+
+  it("does not report `met` until enough answers carry a latency", () => {
+    const bar = evaluateLiveBar({ ...passing, live_answers_timed: LIVE_BAR_MIN_SAMPLE - 1 });
+    expect(bar.metrics.live_answer_latency_p50_seconds.status).toBe("insufficient_data");
+    expect(bar.verdict).toBe("incomplete");
   });
 
   it("reports `not_met` when save_rate is below the bar", () => {
@@ -71,7 +97,7 @@ describe("evaluateLiveBar", () => {
     expect(bar.verdict).toBe("incomplete");
   });
 
-  it("reports `incomplete` when both metrics are insufficient_data", () => {
+  it("reports `incomplete` when every metric is insufficient_data", () => {
     const bar = evaluateLiveBar({
       window_days: 14,
       live_sessions_started: 0,
@@ -79,6 +105,8 @@ describe("evaluateLiveBar", () => {
       live_moments_saved: 0,
       live_questions_total: 0,
       live_questions_grounded: 0,
+      live_answers_timed: 0,
+      live_answer_latency_p50_seconds: null,
     });
     expect(bar.metrics.live_save_rate.status).toBe("insufficient_data");
     expect(bar.metrics.live_grounding_rate.status).toBe("insufficient_data");
@@ -86,6 +114,7 @@ describe("evaluateLiveBar", () => {
     // values must be null when denominator is 0
     expect(bar.metrics.live_save_rate.value).toBeNull();
     expect(bar.metrics.live_grounding_rate.value).toBeNull();
+    expect(bar.metrics.live_answer_latency_p50_seconds.value).toBeNull();
   });
 
   it("exposes detail counts verbatim", () => {
@@ -96,6 +125,7 @@ describe("evaluateLiveBar", () => {
       live_moments_saved: 31,
       live_questions_total: 40,
       live_questions_grounded: 36,
+      live_answers_timed: 38,
     });
   });
 
@@ -119,10 +149,6 @@ describe("evaluateLiveBar", () => {
     });
     expect(bar.metrics.live_save_rate).toMatchObject({ value: 0.4, status: "pass" });
     expect(bar.metrics.live_grounding_rate).toMatchObject({ value: 0.8, status: "pass" });
-  });
-
-  it("declares the Thesis 2 target it cannot measure", () => {
-    expect(evaluateLiveBar(passing).not_measured).toEqual(["live_answer_latency_p50"]);
   });
 
   it("window_days is passed through to the output", () => {
