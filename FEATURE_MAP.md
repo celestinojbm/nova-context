@@ -162,6 +162,17 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
   bloquea la captura (y el proyecto) antes de tocar nada, así que lo que llega a la vez también cae. Test: `services/api/test/integration/delete-cascade.test.ts`.
 
 ### 13. Alpha: feedback, eventos de producto, auditoría y analítica
+- **Hábito en la semana 4 (ROADMAP Horizonte 2):** `ops:report` incluye `habit_week4` sobre la cohorte
+  registrada hace ≥28 días, mirando los días [21, 28) desde el alta de cada usuario: `captures_per_user`
+  (> 3; quien dejó de capturar cuenta como 0, a diferencia de `alpha_bar.captures_per_user_per_week`,
+  que promedia una ventana móvil solo entre activos) y `median_return_days` (> 3 días distintos con una
+  captura o una invocación de la extensión; MVP_SCOPE Tesis 1). `kill_signal` marca mediana < 1,5
+  (MVP_SCOPE §9). No depende de `--days`; excluye cuentas sintéticas salvo `--include-synthetic`. Con
+  `NOVA_ANALYTICS=off` solo quedan los días con captura. Quien perdió eventos de su semana 4 por
+  `ops:maintenance --apply --prune-events-days=N` sale de `median_return_days` y de `kill_signal`
+  (`detail.return_users` es la muestra que queda). Solo cuentas y medias. Código:
+  `services/api/src/ops/habit-week4.ts`. Tests: `services/api/src/ops/habit-week4.test.ts`,
+  `services/api/test/integration/habit-week4.test.ts`.
 - **Recuperación (prueba de falsación, THEORY §6):** cada búsqueda **con texto** en
   `/v1/memory/search` registra en `moment_retrievals` (migración 0020) qué capturas devolvió:
   una fila por captura con `search_hits` y `best_rank`. Los listados sin texto no cuentan (es
