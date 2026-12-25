@@ -87,6 +87,55 @@ describe("LiveSession.rate", () => {
     expect(context.recent_qa).toHaveLength(1);
   });
 
+  it("keeps two overlapping votes on one answer from racing", async () => {
+    await session.ask(settings, "q");
+    const first = session.rate(settings, ID, "up");
+    const sending = session.state()!.qa[0]!.ratingInFlight;
+    const second = session.rate(settings, ID, "down");
+    await Promise.all([first, second]);
+    // Only one vote was sent, so what is shown is what the API stored.
+    expect(calls.filter((c) => c.url.endsWith("/rating")).map((c) => c.body)).toEqual([
+      { rating: "up" },
+    ]);
+    expect(shown()).toEqual([[ID, "up"]]);
+    expect(sending).toBe(true);
+    expect(session.state()!.qa[0]!.ratingInFlight).toBe(false);
+  });
+
+  it("tracks in-flight votes per answer", async () => {
+    const OTHER = "22222222-2222-4222-8222-222222222222";
+    await session.ask(settings, "q");
+    answerId = OTHER;
+    await session.ask(settings, "q2");
+    const release: Array<() => void> = [];
+    vi.stubGlobal(
+      "fetch",
+      () =>
+        new Promise<Response>((resolve) =>
+          release.push(() => resolve(new Response(null, { status: 204 }))),
+        ),
+    );
+    const inFlight = () => session.state()!.qa.map((x) => x.ratingInFlight);
+    const a = session.rate(settings, ID, "up");
+    const b = session.rate(settings, OTHER, "up");
+    expect(inFlight()).toEqual([true, true]);
+    release[1]!();
+    await b;
+    expect(inFlight()).toEqual([true, false]);
+    release[0]!();
+    await a;
+    expect(inFlight()).toEqual([false, false]);
+  });
+
+  it("allows voting again after a failed vote", async () => {
+    await session.ask(settings, "q");
+    ratingStatus = 500;
+    await expect(session.rate(settings, ID, "up")).rejects.toThrow(/500/);
+    ratingStatus = 204;
+    await session.rate(settings, ID, "up");
+    expect(shown()).toEqual([[ID, "up"]]);
+  });
+
   it("survives the session ending while the rating is in flight", async () => {
     await session.ask(settings, "q");
     const pending = session.rate(settings, ID, "up");

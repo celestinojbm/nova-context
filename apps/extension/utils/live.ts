@@ -31,6 +31,14 @@ const TEXT_INTERVAL_MS = 10_000;
 export interface RatedQaExchange extends LiveQaExchange {
   answerId: string | null;
   rating: LiveAnswerRating | null;
+  /** A vote on this answer is being sent: no other can start meanwhile. */
+  ratingInFlight: boolean;
+}
+
+interface RatingEntry {
+  answerId: string;
+  rating: LiveAnswerRating | null;
+  inFlight: boolean;
 }
 
 export interface LiveSessionState {
@@ -56,10 +64,7 @@ export class LiveSession {
   private lastError: string | null = null;
   /** Kept beside the buffer, not in it: exchanges are resent as context and
    * saved with moments, and neither should carry rating data. */
-  private ratings = new WeakMap<
-    LiveQaExchange,
-    { answerId: string; rating: LiveAnswerRating | null }
-  >();
+  private ratings = new WeakMap<LiveQaExchange, RatingEntry>();
   onUpdate: (() => void) | null = null;
   onExpired: (() => void) | null = null;
   captureMode: CaptureMode = "full";
@@ -78,11 +83,15 @@ export class LiveSession {
       frames: size.frames,
       texts: size.texts,
       bytes: size.bytes,
-      qa: this.buffer.recentQa().map((x) => ({
-        ...x,
-        answerId: this.ratings.get(x)?.answerId ?? null,
-        rating: this.ratings.get(x)?.rating ?? null,
-      })),
+      qa: this.buffer.recentQa().map((x) => {
+        const entry = this.ratings.get(x);
+        return {
+          ...x,
+          answerId: entry?.answerId ?? null,
+          rating: entry?.rating ?? null,
+          ratingInFlight: entry?.inFlight ?? false,
+        };
+      }),
       page: { url: this.page?.url ?? null, title: this.page?.title ?? null },
       lastError: this.lastError,
     };
@@ -203,32 +212,43 @@ export class LiveSession {
     this.buffer.addQa(exchange);
     // Older APIs send no answer_id: those answers simply cannot be rated.
     if (answer.answer_id) {
-      this.ratings.set(exchange, { answerId: answer.answer_id, rating: null });
+      this.ratings.set(exchange, {
+        answerId: answer.answer_id,
+        rating: null,
+        inFlight: false,
+      });
     }
     this.onUpdate?.();
     return answer;
   }
 
   /** Thumbs-up/down on one answer. The rating shows only once the API has
-   * recorded it; rating again replaces it. */
+   * recorded it; rating again replaces it. One vote per answer at a time: two
+   * overlapping ones could be stored in one order and shown in the other. */
   async rate(
     settings: ExtensionSettings,
     answerId: string,
     rating: LiveAnswerRating,
   ): Promise<void> {
-    const res = await authFetch(settings, `/v1/live/answers/${answerId}/rating`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ rating }),
-    });
-    if (!res.ok) throw new Error(`Rating not recorded (${res.status}).`);
     const entry = this.buffer
       ?.recentQa()
       .map((x) => this.ratings.get(x))
       .find((r) => r?.answerId === answerId);
-    if (!entry) return; // session ended, or the exchange left the buffer
-    entry.rating = rating;
+    if (!entry || entry.inFlight) return;
+    entry.inFlight = true;
     this.onUpdate?.();
+    try {
+      const res = await authFetch(settings, `/v1/live/answers/${answerId}/rating`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ rating }),
+      });
+      if (!res.ok) throw new Error(`Rating not recorded (${res.status}).`);
+      entry.rating = rating;
+    } finally {
+      entry.inFlight = false;
+      this.onUpdate?.();
+    }
   }
 
   /** Build a Context Moment from the current segment ("save this"). */

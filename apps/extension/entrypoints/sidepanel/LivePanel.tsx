@@ -22,8 +22,6 @@ export function LivePanel({
   const [state, setState] = useState<LiveSessionState | null>(null);
   const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState(false);
-  /** Answer whose rating is being sent: its buttons are disabled meanwhile. */
-  const [ratingId, setRatingId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [projects, setProjects] = useState<Array<{ id: string; name: string }>>([]);
   const [projectId, setProjectId] = useState("");
@@ -98,13 +96,10 @@ export function LivePanel({
   async function onRate(answerId: string, rating: LiveAnswerRating) {
     if (!session) return;
     setNotice(null);
-    setRatingId(answerId);
     try {
       await session.rate(settings, answerId, rating);
     } catch (err) {
       setNotice((err as Error).message);
-    } finally {
-      setRatingId(null);
     }
   }
 
@@ -150,7 +145,7 @@ export function LivePanel({
                     key={r}
                     aria-label={r === "up" ? "Yes, it matched" : "No, it did not match"}
                     aria-pressed={x.rating === r}
-                    disabled={ratingId === x.answerId}
+                    disabled={x.ratingInFlight}
                     onClick={() => void onRate(x.answerId!, r)}
                   >
                     {r === "up" ? "👍" : "👎"}
