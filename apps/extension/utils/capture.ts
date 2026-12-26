@@ -135,6 +135,10 @@ export async function captureActiveTab(
         format: "jpeg",
         quality: 85,
       });
+      // captureVisibleTab photographs whatever tab is on screen: if the user
+      // switched since the text was read, drop the image, not pair the two.
+      const [shown] = await chrome.tabs.query({ active: true, windowId: tab.windowId });
+      if (shown?.id !== tab.id) return { page, screenshotDataUrl: null };
       // M19A: keep the upload above the server's analysis floor so OCR-box
       // masking can actually run. Anything smaller is refused certification.
       screenshotDataUrl = await downscaleDataUrl(

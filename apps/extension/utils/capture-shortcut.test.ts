@@ -232,4 +232,24 @@ describe("captureActiveTab with the tab of the gesture", () => {
     await expect(captureActiveTab("text_only", 8)).resolves.toMatchObject({ page: { title: "t" } });
     await expect(captureActiveTab("text_only")).resolves.toBeTruthy(); // the button
   });
+
+  it("drops the screenshot if the user switches tabs while the page is being read", async () => {
+    let activeTab = 7;
+    const captureVisibleTab = vi.fn(async () => `data:image/jpeg;base64,tab${activeTab}`);
+    vi.stubGlobal("chrome", {
+      tabs: { query: async () => [{ id: activeTab, windowId: 1 }], captureVisibleTab },
+      scripting: {
+        executeScript: async () => {
+          activeTab = 8;
+          return [{ result: { url: "u", title: "t", main_text: "" } }];
+        },
+      },
+    });
+    const image = vi.fn(); // reaching the image pipeline = the wrong tab was kept
+    vi.stubGlobal("Image", image);
+    const draft = await captureActiveTab("full", 7);
+    expect(draft).toMatchObject({ page: { title: "t" }, screenshotDataUrl: null });
+    expect(captureVisibleTab).toHaveBeenCalled();
+    expect(image).not.toHaveBeenCalled();
+  });
 });
