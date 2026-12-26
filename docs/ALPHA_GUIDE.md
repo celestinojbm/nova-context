@@ -29,19 +29,26 @@ AND explicitly trigger a capture.
 
 ## 4. First capture test
 
-1. Open any normal webpage. Extension panel → type an instruction like
-   "remember this for the alpha test" → **Capture**.
-2. The result shows what happened, including what redaction did.
-3. Web app timeline → the moment appears, with a thumbnail if a screenshot
+1. Open any normal webpage and **click the Nova icon in the toolbar while you
+   are on it** (pin it first). That click opens the panel and gives Nova
+   access to that tab only. Click it again on each new tab or site you want
+   to capture; browser-internal pages can't be captured.
+2. Extension panel → **Capture this page** → type an instruction like
+   "remember this for the alpha test" → **Save moment**.
+3. The result shows what happened, including what redaction did.
+4. Web app timeline → the moment appears, with a thumbnail if a screenshot
    was stored. Search for a word from the page — it should come back.
 
 ## 5. Live context test (optional, config-dependent)
 
-Extension panel → **Live** → start a session. A visible indicator shows
-while it runs; frames stay in a rolling in-memory buffer on your machine.
+Click the Nova icon on the tab you want to watch, then **Start live
+session**. A visible indicator shows while it runs; frames stay in a rolling
+in-memory buffer on your machine. The session observes that tab only: it
+pauses while you are on another tab, and ends (discarding the buffer) if you
+close the tab, move it to another window, or navigate it to another site.
 Ask a question about what's on screen (works only if the operator enabled
-live Q&A). **Save moment** persists the current context; ending the session
-destroys the buffer — only explicitly saved moments survive.
+live Q&A). **Save this moment** persists the current context; ending the
+session destroys the buffer — only explicitly saved moments survive.
 
 ## 6. Connect Notion (optional)
 
