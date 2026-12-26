@@ -110,8 +110,10 @@ export class LiveSession {
     };
   }
 
-  async start(): Promise<void> {
-    if (this.buffer) return;
+  /** Resolves to true when the session is running, false when it ended while
+   * its first samples were being taken. */
+  async start(): Promise<boolean> {
+    if (this.buffer) return true;
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!tab?.id || !tab.windowId) throw new Error("No active tab for a live session.");
     this.tabId = tab.id;
@@ -124,7 +126,7 @@ export class LiveSession {
 
     const textRead = await this.sampleText(); // immediate first samples
     const frameRead = await this.sampleFrame();
-    if (this.buffer !== buffer) return; // ended while starting
+    if (this.buffer !== buffer) return false; // ended while starting
     if (!textRead && !frameRead) {
       this.stop();
       throw new Error(NO_TAB_ACCESS_HINT);
@@ -137,6 +139,7 @@ export class LiveSession {
       this.stop();
       this.onExpired?.();
     }, LIVE_LIMITS.sessionMaxMs);
+    return true;
   }
 
   /** Ends the session and destroys the buffer. Only explicitly saved

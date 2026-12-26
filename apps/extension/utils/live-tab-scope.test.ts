@@ -46,7 +46,7 @@ function fakeBrowser() {
   vi.stubGlobal("chrome", {
     tabs: {
       ...browser.events,
-      query: async () => [{ id: SESSION_TAB, windowId: 10 }],
+      query: async () => [{ id: browser.activeTab, windowId: 10 }],
       get: async (id: number) => ({
         id,
         windowId: browser.windowId,
@@ -122,7 +122,7 @@ describe("LiveSession tab scope", () => {
   const nextFrameTick = () => vi.advanceTimersByTimeAsync(5_000);
 
   it("never samples another tab, and resumes on return", async () => {
-    await session.start();
+    expect(await session.start()).toBe(true);
     expect(frames()).toBe(1);
 
     browser.switchTo(OTHER_TAB);
@@ -205,7 +205,8 @@ describe("LiveSession tab scope", () => {
     const starting = session.start();
     await Promise.resolve();
     browser.events.onRemoved.emit(SESSION_TAB);
-    await starting;
+    // false: the panel must not log a session that never ran as started.
+    expect(await starting).toBe(false);
     expect(session.active).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -223,6 +224,14 @@ describe("LiveSession tab scope", () => {
     await expect(session.start()).rejects.toThrow(NO_TAB_ACCESS_HINT);
     expect(session.active).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("instant capture keeps the screenshot of its own tab and drops another tab's", async () => {
+    expect((await captureActiveTab()).screenshotDataUrl).toBe("data:image/jpeg;base64,tab1");
+    browser.duringCapture = () => browser.switchTo(OTHER_TAB);
+    const draft = await captureActiveTab();
+    expect(draft.page.main_text).toBe("session tab text");
+    expect(draft.screenshotDataUrl).toBeNull();
   });
 
   it("tells instant capture how to grant access, instead of Chrome's raw error", async () => {

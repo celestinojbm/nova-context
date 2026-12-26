@@ -32,6 +32,14 @@ export function LivePanel({
   const [projects, setProjects] = useState<Array<{ id: string; name: string }>>([]);
   const [projectId, setProjectId] = useState("");
   const [, forceTick] = useState(0);
+  const startedRef = useRef(false);
+
+  /** Only a session logged as started is logged as stopped: both land in the
+   * user-visible audit log. */
+  function trackStopped(reason: SurfaceLostReason | "unmount" | "user") {
+    if (startedRef.current) trackEvent(settings, "live_session_stopped", { reason });
+    startedRef.current = false;
+  }
 
   useEffect(() => {
     const session = new LiveSession();
@@ -42,14 +50,16 @@ export function LivePanel({
       onExit("Live session reached the 30-minute limit and was ended. Buffer discarded.");
     };
     session.onSurfaceLost = (reason) => {
-      trackEvent(settings, "live_session_stopped", { reason });
+      trackStopped(reason);
       onExit(SURFACE_LOST_MESSAGE[reason]);
     };
     void session
       .start()
-      .then(() => {
+      .then((running) => {
+        if (!running) return; // ended while starting: whoever ended it told the user
         // Only sessions that could observe their tab count as started
         // (live_bar's save rate is per started session).
+        startedRef.current = true;
         trackEvent(settings, "live_session_started", { mode: settings.captureMode });
         setState(session.state());
       })
@@ -60,7 +70,7 @@ export function LivePanel({
     return () => {
       clearInterval(ticker);
       // Panel unmount = session over. The buffer dies here, by design.
-      if (session.active) trackEvent(settings, "live_session_stopped", { reason: "unmount" });
+      if (session.active) trackStopped("unmount");
       session.stop();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -118,7 +128,7 @@ export function LivePanel({
   }
 
   function onStop() {
-    trackEvent(settings, "live_session_stopped", { reason: "user" });
+    trackStopped("user");
     session?.stop();
     onExit("Live session ended. The buffer was discarded — only saved moments remain.");
   }
