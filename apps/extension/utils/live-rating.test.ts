@@ -16,8 +16,15 @@ describe("LiveSession.rate", () => {
     answerId = ID;
     ratingStatus = 204;
     calls = [];
+    const event = { addListener: () => {}, removeListener: () => {} };
     vi.stubGlobal("chrome", {
-      tabs: { query: async () => [{ id: 1, windowId: 1 }] },
+      tabs: {
+        query: async () => [{ id: 1, windowId: 1 }],
+        onActivated: event,
+        onRemoved: event,
+        onDetached: event,
+        onUpdated: event,
+      },
       scripting: {
         executeScript: async () => [
           { result: { url: "https://a.example/", title: "A", main_text: "text" } },

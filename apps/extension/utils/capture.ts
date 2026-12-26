@@ -100,6 +100,12 @@ export interface CaptureDraft {
   screenshotDataUrl: string | null;
 }
 
+/** activeTab is per tab and per click on the toolbar icon (utils/toolbar.ts),
+ * so an open panel cannot read a tab the user has not invoked it on. */
+export const NO_TAB_ACCESS_HINT =
+  "Nova can't read this tab. Click the Nova icon in the toolbar while on it, then try again. " +
+  "Browser-internal pages can't be captured.";
+
 /** Grab everything visible about the active tab: DOM extract + screenshot.
  * captureMode (M4): 'text_only' skips the screenshot entirely; 'blurred'
  * blurs it client-side before it ever leaves the device. */
@@ -111,10 +117,11 @@ export async function captureActiveTab(
     throw new Error("No active tab to capture.");
   }
 
-  const [injection] = await chrome.scripting.executeScript({
-    target: { tabId: tab.id },
-    func: extractPageContext,
-  });
+  const [injection] = await chrome.scripting
+    .executeScript({ target: { tabId: tab.id }, func: extractPageContext })
+    .catch(() => {
+      throw new Error(NO_TAB_ACCESS_HINT);
+    });
   const page = injection?.result as PageContext | undefined;
   if (!page) {
     throw new Error(

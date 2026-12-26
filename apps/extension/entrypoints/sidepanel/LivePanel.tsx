@@ -1,6 +1,6 @@
 import type { LiveAnswerRating } from "@nova/schema";
 import { useEffect, useRef, useState } from "react";
-import type { LiveSessionState } from "../../utils/live.js";
+import type { LiveSessionState, SurfaceLostReason } from "../../utils/live.js";
 import { LiveSession } from "../../utils/live.js";
 import { fetchProjects, postMoment, trackEvent, type ExtensionSettings } from "../../utils/api.js";
 
@@ -10,6 +10,12 @@ import { fetchProjects, postMoment, trackEvent, type ExtensionSettings } from ".
  * "save this" typed into the question box is recognized as a save command.
  */
 const SAVE_COMMAND = /^(save|capture) (this|that|it|this moment|the moment)\b/i;
+
+const SURFACE_LOST_MESSAGE: Record<SurfaceLostReason, string> = {
+  tab_closed: "Live session ended: its tab was closed. Buffer discarded.",
+  tab_moved: "Live session ended: its tab moved to another window. Buffer discarded.",
+  navigated: "Live session ended: its tab navigated to another page. Buffer discarded.",
+};
 
 export function LivePanel({
   settings,
@@ -31,14 +37,22 @@ export function LivePanel({
     const session = new LiveSession();
     session.captureMode = settings.captureMode;
     sessionRef.current = session;
-    trackEvent(settings, "live_session_started", { mode: settings.captureMode });
     session.onUpdate = () => setState(session.state());
     session.onExpired = () => {
       onExit("Live session reached the 30-minute limit and was ended. Buffer discarded.");
     };
+    session.onSurfaceLost = (reason) => {
+      trackEvent(settings, "live_session_stopped", { reason });
+      onExit(SURFACE_LOST_MESSAGE[reason]);
+    };
     void session
       .start()
-      .then(() => setState(session.state()))
+      .then(() => {
+        // Only sessions that could observe their tab count as started
+        // (live_bar's save rate is per started session).
+        trackEvent(settings, "live_session_started", { mode: settings.captureMode });
+        setState(session.state());
+      })
       .catch((err) => onExit((err as Error).message));
     void fetchProjects(settings).then(setProjects);
 
@@ -117,7 +131,7 @@ export function LivePanel({
   return (
     <div className="live-panel">
       <div className="live-indicator">
-        <span className="live-dot" /> LIVE — observing this tab · {mins}:
+        <span className="live-dot" /> LIVE — observing the tab where it started · {mins}:
         {String(secs).padStart(2, "0")} left
       </div>
       <div className="meta">
