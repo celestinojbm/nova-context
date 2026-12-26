@@ -102,13 +102,19 @@ export interface CaptureDraft {
 
 /** Grab everything visible about the active tab: DOM extract + screenshot.
  * captureMode (M4): 'text_only' skips the screenshot entirely; 'blurred'
- * blurs it client-side before it ever leaves the device. */
+ * blurs it client-side before it ever leaves the device.
+ * expectedTabId: the tab the user invoked Nova on, when the capture starts a
+ * moment after the gesture (keyboard shortcut) — never capture another one. */
 export async function captureActiveTab(
   captureMode: "full" | "blurred" | "text_only" = "full",
+  expectedTabId?: number,
 ): Promise<CaptureDraft> {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (!tab?.id || !tab.windowId) {
     throw new Error("No active tab to capture.");
+  }
+  if (expectedTabId !== undefined && tab.id !== expectedTabId) {
+    throw new Error("You switched tabs before the capture — nothing was captured. Try again.");
   }
 
   const [injection] = await chrome.scripting.executeScript({
@@ -129,6 +135,10 @@ export async function captureActiveTab(
         format: "jpeg",
         quality: 85,
       });
+      // captureVisibleTab photographs whatever tab is on screen: if the user
+      // switched since the text was read, drop the image, not pair the two.
+      const [shown] = await chrome.tabs.query({ active: true, windowId: tab.windowId });
+      if (shown?.id !== tab.id) return { page, screenshotDataUrl: null };
       // M19A: keep the upload above the server's analysis floor so OCR-box
       // masking can actually run. Anything smaller is refused certification.
       screenshotDataUrl = await downscaleDataUrl(

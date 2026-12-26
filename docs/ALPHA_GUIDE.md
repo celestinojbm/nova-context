@@ -31,6 +31,9 @@ AND explicitly trigger a capture.
 
 1. Open any normal webpage. Extension panel → type an instruction like
    "remember this for the alpha test" → **Capture**.
+   Or press **Alt+Shift+S** on the page: the panel opens with the capture
+   ready to confirm. Nothing is saved until you press **Save moment**. Change
+   the key at `chrome://extensions/shortcuts`.
 2. The result shows what happened, including what redaction did.
 3. Web app timeline → the moment appears, with a thumbnail if a screenshot
    was stored. Search for a word from the page — it should come back.
