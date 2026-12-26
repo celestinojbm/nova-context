@@ -35,13 +35,19 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
 
 ### 2. Clientes de captura: extensión de navegador y browser-shell
 - **Archivos:** `apps/extension/` (WXT: `entrypoints/background.ts`,
-  `entrypoints/sidepanel/*`, `utils/{api,capture,consent,live,toolbar,voice}.ts`),
+  `entrypoints/sidepanel/*`, `utils/{api,capture,capture-shortcut,consent,live,toolbar,voice}.ts`),
   `apps/browser-shell/` (Electron spike: `src/{main,capture,api-client,settings}.ts`).
-- **Acceso a la pestaña:** solo `activeTab`, concedido al pulsar el icono de Nova sobre esa pestaña.
+- **Acceso a la pestaña:** solo `activeTab`, concedido al pulsar el icono de Nova o el atajo sobre esa pestaña.
   El clic abre el panel desde `action.onClicked` (`utils/toolbar.ts`); `openPanelOnActionClick` va en
   `false` porque en `true` Chrome no concede `activeTab` (crbug.com/40916430).
-- **Tests:** `apps/extension/utils/api.test.ts`, `apps/extension/utils/capture.test.ts`,
-  `apps/extension/utils/toolbar.test.ts`,
+- **Atajo de teclado (ROADMAP Horizonte 1, MVP_SCOPE §3.1):** `Alt+Shift+S` abre el panel y captura la
+  pestaña visible hasta la tarjeta de confirmación; no se guarda nada sin **Save moment**. Remapeable en
+  `chrome://extensions/shortcuts`; el panel muestra la tecla asignada. No pide permisos nuevos y exige
+  Chrome ≥116 (`sidePanel.open`). Sin consentimiento o sin cuenta solo abre el panel; con un borrador o una
+  sesión Live en curso avisa y no los toca. `instant_capture_started` lleva `via: "shortcut" | "button"`.
+  Código: `apps/extension/utils/capture-shortcut.ts`.
+- **Tests:** `apps/extension/utils/api.test.ts`, `apps/extension/utils/capture{,-shortcut}.test.ts`,
+  `apps/extension/utils/{toolbar,background}.test.ts`,
   `apps/browser-shell/test/api-client.test.ts`, `apps/browser-shell/test/capture.test.ts`,
   `services/api/test/integration/browser-shell.test.ts`.
 - **Verificar:** `pnpm --filter @nova/extension test` y `pnpm --filter @nova/extension build`
@@ -233,7 +239,8 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
   que `alpha_bar` (sin cuentas sintéticas salvo `--include-synthetic`). Código: `services/api/src/ops/live-bar.ts`. Tests:
   `services/api/src/ops/live-bar.test.ts`, `services/api/test/integration/{alpha-bar,m3}.test.ts`.
 - **Byte NUL (`%00`) en la query:** cualquier ruta autenticada responde `400 invalid_request` (hook en
-  `services/api/src/app.ts`), porque Postgres no lo admite en texto; en el slug de un namespace es un 404.
+  `services/api/src/app.ts`), porque Postgres no lo admite en texto; en el slug de un namespace es un 404,
+  igual que un slug con un escape mal formado (`a%25`) o un id de hecho que no es UUID. No cubre el cuerpo JSON.
   Tests: `m4.test.ts` (auditoría), `m20-memory-fts.test.ts` (namespaces).
 
 ### 14. Operación: health, readiness, estado, preflight, smoke, mantenimiento, heartbeat

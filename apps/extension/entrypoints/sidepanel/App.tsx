@@ -22,6 +22,12 @@ import {
   toCreateMomentRequest,
   type CaptureDraft,
 } from "../../utils/capture.js";
+import {
+  assignedCaptureShortcut,
+  decideShortcut,
+  watchCaptureRequests,
+  type CaptureRequest,
+} from "../../utils/capture-shortcut.js";
 import { LivePanel } from "./LivePanel.js";
 import { PushToTalkRecorder } from "../../utils/voice.js";
 
@@ -45,6 +51,10 @@ export function App() {
   const [consented, setConsented] = useState<boolean | null>(null);
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
   const recorderRef = useRef(new PushToTalkRecorder());
+  const [shortcutRequest, setShortcutRequest] = useState<CaptureRequest | null>(null);
+  const [shortcutNotice, setShortcutNotice] = useState<string | null>(null);
+  // null = not known yet; "" = no key assigned.
+  const [shortcutKey, setShortcutKey] = useState<string | null>(null);
 
   useEffect(() => {
     void loadSettings().then((s) => {
@@ -78,14 +88,38 @@ export function App() {
     };
   }, []);
 
-  async function onCapture() {
+  useEffect(() => {
+    void assignedCaptureShortcut().then(setShortcutKey);
+    return watchCaptureRequests(setShortcutRequest);
+  }, []);
+
+  // A notice about the shortcut is about the current screen; it goes with it.
+  useEffect(() => setShortcutNotice(null), [state]);
+
+  useEffect(() => {
+    if (!shortcutRequest) return;
+    const decision = decideShortcut(shortcutRequest, {
+      consented,
+      connected: settings ? settings.deviceToken !== "" : null,
+      state,
+      now: Date.now(),
+    });
+    if (decision.kind === "wait") return;
+    setShortcutRequest(null);
+    if (decision.kind === "capture") void onCapture(shortcutRequest);
+    else setShortcutNotice(decision.notice);
+    // onCapture only reads `settings`, which is a dependency.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shortcutRequest, consented, settings, state]);
+
+  async function onCapture(request?: CaptureRequest) {
     if (!settings) return;
     setError(null);
     setSuccess(null);
     setState("capturing");
-    trackEvent(settings, "instant_capture_started");
+    trackEvent(settings, "instant_capture_started", { via: request ? "shortcut" : "button" });
     try {
-      const captured = await captureActiveTab(settings.captureMode);
+      const captured = await captureActiveTab(settings.captureMode, request?.tabId);
       setDraft(captured);
       setState("confirm");
     } catch (err) {
@@ -234,6 +268,13 @@ export function App() {
           <button className="primary" onClick={() => void onCapture()}>
             Capture this page
           </button>
+          {shortcutKey !== null && (
+            <div className="muted-small">
+              {shortcutKey
+                ? `Shortcut: ${shortcutKey}`
+                : "No keyboard shortcut assigned — set one at chrome://extensions/shortcuts"}
+            </div>
+          )}
           <button
             onClick={() => {
               setError(null);
@@ -340,6 +381,7 @@ export function App() {
         </>
       )}
 
+      {shortcutNotice && <div className="disclosure">{shortcutNotice}</div>}
       {error && <div className="error">{error}</div>}
 
       {settings && (

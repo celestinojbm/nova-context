@@ -34,6 +34,7 @@ describe("consent gate", () => {
     const text = CONSENT_POINTS.map((p) => `${p.title} ${p.body}`).join(" ");
     for (const needle of [
       "no silent capture",
+      "capture shortcut",
       "Instant Capture",
       "Live Context",
       "destroyed when the session ends",

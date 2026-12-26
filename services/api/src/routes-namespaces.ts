@@ -205,8 +205,20 @@ export function memoryQueryTerms(q: string): string[] {
   return [...new Set(kept.length ? kept : all)].slice(0, 32);
 }
 
+/**
+ * The router already decoded `rest` once; this second pass accepts clients that
+ * escape the slug's "/" twice. What is left after the first pass can be a
+ * malformed escape ("a%25" arrives as "a%"), which decodeURIComponent throws on
+ * (a 500). No stored slug has a "%", so keep it raw and let the lookup 404.
+ */
 function slugFromRest(rest: string): string {
-  return decodeURIComponent(rest).replace(/\/+$/, "");
+  let slug = rest;
+  try {
+    slug = decodeURIComponent(rest);
+  } catch {
+    /* malformed escape: not a slug we could have stored */
+  }
+  return slug.replace(/\/+$/, "");
 }
 
 const createNsBody = z.object({
@@ -401,6 +413,9 @@ export function registerNamespaceRoutes(
     const m = /^(.*)\/memory\/([0-9a-f-]{36})$/.exec(rest)!;
     const slug = slugFromRest(m[1]!);
     const itemId = m[2]!;
+    // The route regex only checks the alphabet and the length; Postgres rejects
+    // a uuid parameter with misplaced dashes (a 500).
+    if (!z.string().uuid().safeParse(itemId).success) return reply.code(404).send({ error: "not_found" });
     const ns = await namespaceFor(db, c, slug, "memory:write");
     if (!ns) return reply.code(404).send({ error: "not_found" });
     if (ns === "forbidden") return reply.code(403).send({ error: "insufficient_scope", required: "memory:write" });

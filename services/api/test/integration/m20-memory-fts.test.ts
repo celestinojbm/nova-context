@@ -116,4 +116,27 @@ describe.skipIf(!databaseUrl)("M20: memory full-text ranking", () => {
       expect(await status("DELETE", `/v1/namespaces/${slug}`), slug).toBe(404);
     }
   });
+
+  it("un slug con un escape mal formado o un id que no es UUID es un 404 (antes, 500)", async () => {
+    const status = async (method: "GET" | "POST" | "PATCH" | "DELETE", url: string, payload?: object) =>
+      (await u.inject({ method, url, ...(payload ? { payload } : {}) })).statusCode;
+    const id = "00000000-0000-4000-8000-000000000000";
+    // El router ya decodifica una vez: a%25 llega al handler como "a%".
+    for (const slug of ["a%25", "a%25zz", "a%25E0%25A4"]) {
+      expect(await status("GET", `/v1/namespaces/${slug}/memory`), slug).toBe(404);
+      expect(await status("POST", `/v1/namespaces/${slug}/memory`, { content: "x" }), slug).toBe(404);
+      expect(await status("PATCH", `/v1/namespaces/${slug}/memory/${id}`, { content: "x" }), slug).toBe(404);
+      expect(await status("PATCH", `/v1/namespaces/${slug}`, { slug: "otro" }), slug).toBe(404);
+      expect(await status("DELETE", `/v1/namespaces/${slug}`), slug).toBe(404);
+      expect(await status("GET", `/v1/export/namespace/${slug}.md`), slug).toBe(404);
+    }
+    // Un slug válido con la "/" escapada una o dos veces sigue funcionando.
+    for (const slug of ["asistente%2Fclaude", "asistente%252Fclaude"]) {
+      expect(await status("GET", `/v1/namespaces/${slug}/memory`), slug).toBe(200);
+    }
+    // 36 caracteres del alfabeto de un UUID, pero no un UUID.
+    for (const bad of ["-".repeat(36), "a".repeat(36)]) {
+      expect(await status("PATCH", `/v1/namespaces/asistente/claude/memory/${bad}`, { content: "x" }), bad).toBe(404);
+    }
+  });
 });

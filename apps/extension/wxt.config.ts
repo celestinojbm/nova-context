@@ -1,4 +1,5 @@
 import { defineConfig } from "wxt";
+import { CAPTURE_COMMAND } from "./utils/capture-shortcut.js";
 
 export default defineConfig({
   modules: ["@wxt-dev/module-react"],
@@ -11,6 +12,16 @@ export default defineConfig({
     permissions: ["activeTab", "scripting", "storage", "sidePanel"],
     // chrome.sidePanel.open() exists since 116.
     minimum_chrome_version: "116",
+    // "commands" asks for no permission. Users can remap or remove the key at
+    // chrome://extensions/shortcuts. Chrome silently leaves a key it uses itself
+    // unassigned (Alt+Shift+N and Alt+Shift+C are, checked on 159): before
+    // changing the default, check it in a real browser.
+    commands: {
+      [CAPTURE_COMMAND]: {
+        suggested_key: { default: "Alt+Shift+S" },
+        description: "Capture this page with Nova",
+      },
+    },
     action: {
       default_title: "Open Nova Context",
     },
