@@ -1,3 +1,4 @@
+import type { LiveAnswerRating } from "@nova/schema";
 import { useEffect, useRef, useState } from "react";
 import type { LiveSessionState } from "../../utils/live.js";
 import { LiveSession } from "../../utils/live.js";
@@ -92,6 +93,16 @@ export function LivePanel({
     }
   }
 
+  async function onRate(answerId: string, rating: LiveAnswerRating) {
+    if (!session) return;
+    setNotice(null);
+    try {
+      await session.rate(settings, answerId, rating);
+    } catch (err) {
+      setNotice((err as Error).message);
+    }
+  }
+
   function onStop() {
     trackEvent(settings, "live_session_stopped", { reason: "user" });
     session?.stop();
@@ -126,6 +137,22 @@ export function LivePanel({
           <div key={i} className="qa-item">
             <div className="qa-q">Q: {x.question}</div>
             <div className="qa-a">{x.answer}</div>
+            {x.answerId && (
+              <div className="qa-rating" role="group" aria-label="Rate this answer">
+                <span>Did this match what was on screen?</span>
+                {(["up", "down"] as const).map((r) => (
+                  <button
+                    key={r}
+                    aria-label={r === "up" ? "Yes, it matched" : "No, it did not match"}
+                    aria-pressed={x.rating === r}
+                    disabled={x.ratingInFlight}
+                    onClick={() => void onRate(x.answerId!, r)}
+                  >
+                    {r === "up" ? "👍" : "👎"}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         ))}
       </div>

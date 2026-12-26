@@ -421,7 +421,8 @@ describe.skipIf(!databaseUrl)("live_bar (MVP_SCOPE Thesis 2 metrics)", () => {
     const bar = await computeLiveBar(db, { days: 1, userIds: [await seedUser()] });
     expect(bar.verdict).toBe("incomplete");
     expect(bar.metrics.live_save_rate).toMatchObject({ value: null, sample: 0 });
-    expect(bar.metrics.live_grounding_rate).toMatchObject({ value: null, sample: 0 });
+    expect(bar.metrics.live_user_groundedness).toMatchObject({ value: null, sample: 0 });
+    expect(bar.proxy.live_grounding_rate).toEqual({ value: null, sample: 0 });
   });
 
   it("counts sessions with a save, not saved moments", async () => {
@@ -464,17 +465,39 @@ describe.skipIf(!databaseUrl)("live_bar (MVP_SCOPE Thesis 2 metrics)", () => {
     expect(inputs.live_sessions_with_save).toBe(1);
   });
 
-  it("computes the grounding rate from live_question_asked props", async () => {
+  it("computes the model's grounding proxy from live_question_asked props", async () => {
     const user = await seedUser();
     await seedEvents(user, "live_question_asked", 9, { props: { grounding: "grounded" } });
     await seedEvents(user, "live_question_asked", 1, {
       props: { grounding: "insufficient_context" },
     });
     const bar = await computeLiveBar(db, { days: 1, userIds: [user] });
-    expect(bar.metrics.live_grounding_rate).toMatchObject({
-      value: 0.9,
-      sample: 10,
+    expect(bar.proxy.live_grounding_rate).toEqual({ value: 0.9, sample: 10 });
+  });
+
+  it("computes user groundedness over rated answers only, across users", async () => {
+    const [a, b] = [await seedUser(), await seedUser()];
+    await seedEvents(a, "live_question_asked", 4, { props: { rating: "up" } });
+    await seedEvents(b, "live_question_asked", 1, { props: { rating: "up" } });
+    await seedEvents(b, "live_question_asked", 1, { props: { rating: "down" } });
+    // Not ratings: unrated answers, junk a client can post, other events.
+    await seedEvents(a, "live_question_asked", 5, { props: { grounding: "grounded" } });
+    for (const bad of ["UP", "", true, 1, null]) {
+      await seedEvents(b, "live_question_asked", 1, { props: { rating: bad } });
+    }
+    await seedEvents(b, "live_session_started", 1, { props: { rating: "down" } });
+
+    const bar = await computeLiveBar(db, { days: 1, userIds: [a, b] });
+    expect(bar.metrics.live_user_groundedness).toEqual({
+      value: 0.833,
+      target: "> 80%",
       status: "pass",
+      sample: 6,
+    });
+    expect(bar.detail).toMatchObject({
+      live_questions_total: 16,
+      live_answers_rated: 6,
+      live_answers_rated_up: 5,
     });
   });
 
@@ -509,7 +532,7 @@ describe.skipIf(!databaseUrl)("live_bar (MVP_SCOPE Thesis 2 metrics)", () => {
     await seedEvents(user, "live_session_started", 3, { ageDays: 10 });
     await seedEvents(user, "live_question_asked", 4, {
       ageDays: 10,
-      props: { grounding: "grounded", latency_ms: 900 },
+      props: { grounding: "grounded", latency_ms: 900, rating: "up" },
     });
     await seedSave(user, session(1), { ageDays: 10 });
     expect(await collectLiveBarInputs(db, { days: 7, userIds: [user] })).toEqual({
@@ -519,6 +542,8 @@ describe.skipIf(!databaseUrl)("live_bar (MVP_SCOPE Thesis 2 metrics)", () => {
       live_moments_saved: 0,
       live_questions_total: 0,
       live_questions_grounded: 0,
+      live_answers_rated: 0,
+      live_answers_rated_up: 0,
       live_answers_timed: 0,
       live_answer_latency_p50_seconds: null,
     });
@@ -555,8 +580,8 @@ describe.skipIf(!databaseUrl)("live_bar (MVP_SCOPE Thesis 2 metrics)", () => {
     const withSynthetic = await runAlphaReport(db, { days: 1, includeSynthetic: true });
     expect(Object.keys(without.live_bar.metrics).sort()).toEqual([
       "live_answer_latency_p50_seconds",
-      "live_grounding_rate",
       "live_save_rate",
+      "live_user_groundedness",
     ]);
     expect(without.live_bar.grounding_note).toBe("model_self_assessment");
     expect(

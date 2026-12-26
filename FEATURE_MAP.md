@@ -44,11 +44,15 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
   (cargar `.output/` como extensión sin empaquetar en Chrome).
 
 ### 3. Modo Live (sesión acotada con respuestas en tiempo real)
-- **Archivos:** `services/api/src/routes-m3.ts` (`/v1/live/answers`),
+- **Archivos:** `services/api/src/routes-m3.ts` (`/v1/live/answers` y `/v1/live/answers/:id/rating`),
   `packages/context-engine/src/live-buffer.ts`, `packages/model-router/src/live/anthropic.ts`,
   `packages/schema/src/live.ts`, `apps/extension/entrypoints/sidepanel/LivePanel.tsx`.
 - **Tests:** `packages/context-engine/src/live-buffer.test.ts`, `packages/model-router/src/live/live.test.ts`,
-  `services/api/test/integration/m3.test.ts`.
+  `services/api/test/integration/m3.test.ts`, `apps/extension/utils/live-rating.test.ts`.
+- **Valorar una respuesta (👍/👎):** la API devuelve un `answer_id` con cada respuesta y el panel
+  pregunta si coincidió con lo que había en pantalla. El voto se guarda en el propio evento
+  `live_question_asked` (`props.rating`): uno por respuesta, el último gana, sin pregunta ni respuesta.
+  Con `NOVA_ANALYTICS=off`, `answer_id` es `null` y el panel no ofrece votar.
 - **Verificar:** `pnpm --filter @nova/context-engine test` y `pnpm --filter @nova/model-router test`.
 
 ### 4. Intención, transcripción y enriquecimiento (model router)
@@ -208,10 +212,11 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
   `services/api/test/integration/alpha-bar.test.ts`.
 - **Live bar — Tesis 2 (MVP_SCOPE §1):** `ops:report` incluye `live_bar` con las tres
   métricas de Modo Vivo: `live_save_rate` (> 40 %; sesiones con ≥1 momento guardado, distinguidas
-  por `payload.live_session.started_at`, entre `live_session_started`), `live_grounding_rate`
-  (> 80 %; respuestas con `grounding='grounded'`) y `live_answer_latency_p50_seconds` (< 4 s; mediana
-  de `latency_ms` en `live_question_asked`). La segunda es la autoevaluación del LLM, no el
-  thumbs-up/down del usuario, que aún no existe (`grounding_note: "model_self_assessment"`). La
+  por `payload.live_session.started_at`, entre `live_session_started`), `live_user_groundedness`
+  (> 80 %; 👍 entre las respuestas valoradas por el usuario) y `live_answer_latency_p50_seconds` (< 4 s; mediana
+  de `latency_ms` en `live_question_asked`). Las respuestas sin valorar no
+  cuentan: hay que leer la segunda junto a `detail.live_answers_rated`. La autoevaluación del LLM pasa a
+  `proxy.live_grounding_rate` (`grounding_note: "model_self_assessment"`), informativa y fuera del `verdict`. La
   latencia se mide en la API desde que llegan las cabeceras: incluye la subida del cuerpo (los
   frames), pero no la captura en el cliente ni el resto de la red, así que es una cota inferior
   (`latency_note: "server_side_lower_bound"`); los eventos anteriores a la instrumentación no

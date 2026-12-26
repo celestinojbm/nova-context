@@ -67,6 +67,22 @@ export const liveAnswerResponseSchema = z.object({
 });
 export type LiveAnswerResponse = z.infer<typeof liveAnswerResponseSchema>;
 
+/** What POST /v1/live/answers returns: the provider's answer plus the handle
+ * for rating it. `answer_id` is null when the API records no analytics, i.e.
+ * the answer cannot be rated. */
+export const liveAnswerResultSchema = liveAnswerResponseSchema.extend({
+  answer_id: z.string().uuid().nullable(),
+});
+export type LiveAnswerResult = z.infer<typeof liveAnswerResultSchema>;
+
+/** User-rated groundedness (MVP_SCOPE §1, Thesis 2): did the answer reflect
+ * what was actually on screen? Body of POST /v1/live/answers/:id/rating. */
+export const LIVE_ANSWER_RATINGS = ["up", "down"] as const;
+export const liveAnswerRatingRequestSchema = z
+  .object({ rating: z.enum(LIVE_ANSWER_RATINGS) })
+  .strict();
+export type LiveAnswerRating = (typeof LIVE_ANSWER_RATINGS)[number];
+
 /** Stored on payload.live_session of a saved live-context moment. */
 export const liveSessionMetaSchema = z.object({
   started_at: z.string().datetime({ offset: true }),
