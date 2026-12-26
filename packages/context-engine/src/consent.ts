@@ -5,7 +5,7 @@
  * logic here so the gate is unit-testable; storage lives in the extension.
  */
 
-export const CONSENT_VERSION = 1;
+export const CONSENT_VERSION = 2; // 2: the keyboard shortcut also captures
 
 export interface ConsentRecord {
   version: number;
@@ -30,7 +30,7 @@ export function makeConsent(now: Date = new Date()): ConsentRecord {
 export const CONSENT_POINTS: Array<{ title: string; body: string }> = [
   {
     title: "Nova captures only when you ask",
-    body: "Capture happens when you click Capture or start a live session. There is no background recording, no silent capture, ever.",
+    body: "Capture happens when you click Capture, press the capture shortcut, or start a live session. There is no background recording, no silent capture, ever.",
   },
   {
     title: "Instant Capture Mode",

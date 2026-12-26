@@ -1,7 +1,10 @@
+import { registerCaptureShortcut } from "../utils/capture-shortcut.js";
+
 export default defineBackground(() => {
-  // Clicking the toolbar action opens the side panel — the single M0
-  // invocation method. Keyboard shortcut and other invocations come later.
+  // Two ways to invoke Nova: the toolbar action opens the side panel, and the
+  // keyboard shortcut opens it and captures the page.
   void chrome.sidePanel
     .setPanelBehavior({ openPanelOnActionClick: true })
     .catch((err) => console.error("sidePanel behavior failed", err));
+  registerCaptureShortcut();
 });

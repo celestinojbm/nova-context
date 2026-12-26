@@ -35,9 +35,15 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
 
 ### 2. Clientes de captura: extensión de navegador y browser-shell
 - **Archivos:** `apps/extension/` (WXT: `entrypoints/background.ts`,
-  `entrypoints/sidepanel/*`, `utils/{api,capture,consent,live,voice}.ts`),
+  `entrypoints/sidepanel/*`, `utils/{api,capture,capture-shortcut,consent,live,voice}.ts`),
   `apps/browser-shell/` (Electron spike: `src/{main,capture,api-client,settings}.ts`).
-- **Tests:** `apps/extension/utils/api.test.ts`, `apps/extension/utils/capture.test.ts`,
+- **Atajo de teclado (ROADMAP Horizonte 1, MVP_SCOPE §3.1):** `Alt+Shift+S` abre el panel y captura la
+  pestaña visible hasta la tarjeta de confirmación; no se guarda nada sin **Save moment**. Remapeable en
+  `chrome://extensions/shortcuts`; el panel muestra la tecla asignada. No pide permisos nuevos y exige
+  Chrome ≥116 (`sidePanel.open`). Sin consentimiento o sin cuenta solo abre el panel; con un borrador o una
+  sesión Live en curso avisa y no los toca. `instant_capture_started` lleva `via: "shortcut" | "button"`.
+  Código: `apps/extension/utils/capture-shortcut.ts`.
+- **Tests:** `apps/extension/utils/api.test.ts`, `apps/extension/utils/capture{,-shortcut}.test.ts`,
   `apps/browser-shell/test/api-client.test.ts`, `apps/browser-shell/test/capture.test.ts`,
   `services/api/test/integration/browser-shell.test.ts`.
 - **Verificar:** `pnpm --filter @nova/extension test` y `pnpm --filter @nova/extension build`
