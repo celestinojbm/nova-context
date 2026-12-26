@@ -207,6 +207,48 @@ describe.skipIf(!databaseUrl)("habit_week4 (ROADMAP week-4 habit signal)", () =>
     }
   });
 
+  it("excludes by the latest effective cutoff, even when it falls inside week 4", async () => {
+    const YEAR = 365 * DAY;
+    // Hours ago at which each user's week 4 starts, all around a cutoff nine years back.
+    const cutoff = 9 * YEAR;
+    const straddling = await seedUser(cutoff + WEEK4 + 3 * DAY); // lost its first 3 days
+    const intact = await seedUser(cutoff + WEEK4 - 1); // starts 1h after the cutoff
+    const userIds = [straddling, intact];
+    await event(straddling, "extension_opened", WEEK4 + 4 * DAY); // survives the prune
+    await event(intact, "extension_opened", WEEK4 + 1, WEEK4 + DAY + 1);
+
+    const runIds: string[] = [];
+    const recordPrune = async (ranHoursAgo: number, pruneDays: number, deleted: number) => {
+      const { rows } = await db.query<{ id: string }>(
+        `INSERT INTO ops_maintenance_runs (mode, report, ran_at)
+         VALUES ('apply', $1, now() - make_interval(hours => $2)) RETURNING id`,
+        [
+          JSON.stringify({ product_events: { count: deleted, deleted, prune_days: pruneDays } }),
+          ranHoursAgo,
+        ],
+      );
+      runIds.push(rows[0]!.id);
+    };
+    const returns = async () => {
+      const i = await collectHabitWeek4Inputs(db, { userIds });
+      return { users: i.return_users, days: i.return_days };
+    };
+    try {
+      // An apply run that found nothing to delete took nothing from anyone.
+      await recordPrune(0, 365, 0);
+      expect(await returns()).toEqual({ users: 2, days: 3 });
+
+      await recordPrune(2 * DAY, 9 * 365 - 2, 5); // ran 2 days ago: cutoff nine years back
+      expect(await returns()).toEqual({ users: 1, days: 2 });
+
+      // A later run with a longer horizon does not bring the lost events back.
+      await recordPrune(0, 10 * 365, 1);
+      expect(await returns()).toEqual({ users: 1, days: 2 });
+    } finally {
+      await db.query(`DELETE FROM ops_maintenance_runs WHERE id = ANY($1::uuid[])`, [runIds]);
+    }
+  });
+
   it("is part of ops:report, independent of --days, and honours includeSynthetic", async () => {
     const smoke = await seedUser(30 * DAY, "alpha.local");
     await capture(smoke, WEEK4 + 1);
