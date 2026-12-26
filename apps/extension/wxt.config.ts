@@ -10,7 +10,7 @@ export default defineConfig({
     // Minimal permission set per docs/BUILD_PLAN.md §8: host access comes
     // per-invocation through activeTab — deliberately NOT <all_urls>.
     permissions: ["activeTab", "scripting", "storage", "sidePanel"],
-    // chrome.sidePanel.open(), which the shortcut needs, exists since 116.
+    // chrome.sidePanel.open() exists since 116.
     minimum_chrome_version: "116",
     // "commands" asks for no permission. Users can remap or remove the key at
     // chrome://extensions/shortcuts. Chrome silently leaves a key it uses itself
