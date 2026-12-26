@@ -326,6 +326,11 @@ export async function buildApp({
       return reply.code(400).send({ error: "invalid_request" });
     }
   });
+  // Same rule for the parsed JSON body (jsonb rejects U+0000 too). Multipart
+  // uploads have no parsed body here, so audio bytes are never inspected.
+  app.addHook("preValidation", async (req, reply) => {
+    if (containsNul(req.body)) return reply.code(400).send({ error: "invalid_request" });
+  });
   // M7: credential-surface rate limiting — Redis-shared across instances
   // when REDIS_URL is set, in-memory otherwise.
   const rateLimiter = createRateLimiter(env.REDIS_URL, {
@@ -803,6 +808,28 @@ export async function buildApp({
   registerMomentOpenRoutes(app, { db, analytics });
 
   return app;
+}
+
+/**
+ * True when any string or object key inside a parsed JSON value has a U+0000.
+ * Iterative: a 4 MB body can nest deeper than the call stack.
+ */
+function containsNul(root: unknown): boolean {
+  const pending: unknown[] = [root];
+  while (pending.length > 0) {
+    const value = pending.pop();
+    if (typeof value === "string") {
+      if (value.includes("\0")) return true;
+    } else if (Array.isArray(value)) {
+      for (const item of value) pending.push(item);
+    } else if (value !== null && typeof value === "object") {
+      for (const [key, item] of Object.entries(value)) {
+        if (key.includes("\0")) return true;
+        pending.push(item);
+      }
+    }
+  }
+  return false;
 }
 
 function safeHost(sourceMeta: Record<string, unknown>): string | null {
