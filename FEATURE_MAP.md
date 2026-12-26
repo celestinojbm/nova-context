@@ -219,7 +219,8 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
   que `alpha_bar` (sin cuentas sintéticas salvo `--include-synthetic`). Código: `services/api/src/ops/live-bar.ts`. Tests:
   `services/api/src/ops/live-bar.test.ts`, `services/api/test/integration/{alpha-bar,m3}.test.ts`.
 - **Byte NUL (`%00`) en la query:** cualquier ruta autenticada responde `400 invalid_request` (hook en
-  `services/api/src/app.ts`), porque Postgres no lo admite en texto; en el slug de un namespace es un 404.
+  `services/api/src/app.ts`), porque Postgres no lo admite en texto; en el slug de un namespace es un 404,
+  igual que un slug con un escape mal formado (`a%25`) o un id de hecho que no es UUID. No cubre el cuerpo JSON.
   Tests: `m4.test.ts` (auditoría), `m20-memory-fts.test.ts` (namespaces).
 
 ### 14. Operación: health, readiness, estado, preflight, smoke, mantenimiento, heartbeat
