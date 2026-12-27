@@ -59,6 +59,12 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
   pregunta si coincidió con lo que había en pantalla. El voto se guarda en el propio evento
   `live_question_asked` (`props.rating`): uno por respuesta, el último gana, sin pregunta ni respuesta.
   Con `NOVA_ANALYTICS=off`, `answer_id` es `null` y el panel no ofrece votar.
+- **Preguntar por voz (MVP_SCOPE §3.11):** se mantiene pulsado **Hold to ask** (ratón, táctil, espacio o
+  Enter), se transcribe con `/v1/transcriptions` y se pregunta al soltar; "save this" dicho en voz alta guarda
+  el momento. Si ya había texto escrito, otra petición en curso o la pregunta supera el límite de la API, la
+  transcripción queda en el cuadro para revisarla. El micrófono solo está abierto mientras se pulsa (máximo
+  60 s) y se cierra con la sesión. La espera de la transcripción **no** entra en `live_answer_latency`.
+  Código: `apps/extension/utils/live-talk.ts`. Tests: `apps/extension/utils/live-talk.test.ts`.
 - **Verificar:** `pnpm --filter @nova/context-engine test` y `pnpm --filter @nova/model-router test`.
 
 ### 4. Intención, transcripción y enriquecimiento (model router)

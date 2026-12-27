@@ -46,6 +46,9 @@ Ask a question about what's on screen (works only if the operator enabled
 live Q&A). **Save moment** persists the current context; ending the session
 destroys the buffer — only explicitly saved moments survive.
 
+To ask by voice, hold **Hold to ask**, speak and release: the question is sent
+right away. Saying “save this” saves the moment.
+
 ## 6. Connect Notion (optional)
 
 Settings → Integrations → **Connect Notion** → authorize a workspace and

@@ -2,12 +2,20 @@ import type { LiveAnswerRating } from "@nova/schema";
 import { useEffect, useRef, useState } from "react";
 import type { LiveSessionState } from "../../utils/live.js";
 import { LiveSession } from "../../utils/live.js";
-import { fetchProjects, postMoment, trackEvent, type ExtensionSettings } from "../../utils/api.js";
+import {
+  fetchProjects,
+  postMoment,
+  trackEvent,
+  transcribeAudio,
+  type ExtensionSettings,
+} from "../../utils/api.js";
+import { LiveTalk, routeTranscript, type LiveTalkPhase } from "../../utils/live-talk.js";
+import { PushToTalkRecorder } from "../../utils/voice.js";
 
 /**
  * Live Context Mode v0 UI. Explicit start/stop, always-visible recording
- * indicator with remaining time, grounded Q&A, and "save this moment".
- * "save this" typed into the question box is recognized as a save command.
+ * indicator with remaining time, grounded Q&A (typed or push-to-talk), and
+ * "save this moment". "save this", typed or spoken, is a save command.
  */
 const SAVE_COMMAND = /^(save|capture) (this|that|it|this moment|the moment)\b/i;
 
@@ -52,6 +60,40 @@ export function LivePanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const talkRef = useRef<LiveTalk | null>(null);
+  const [talkPhase, setTalkPhase] = useState<LiveTalkPhase>("idle");
+  // The transcript arrives seconds after the press: it must meet the panel as
+  // it is then, not as it was when the button went down.
+  const onTranscriptRef = useRef<(transcript: string) => void>(() => {});
+  onTranscriptRef.current = (transcript) => {
+    const { send, text } = routeTranscript(transcript, { typed: question, busy });
+    if (send) void submit(text);
+    else setQuestion(text);
+  };
+
+  useEffect(() => {
+    const talk = new LiveTalk({
+      recorder: new PushToTalkRecorder(),
+      transcribe: async (clip) => (await transcribeAudio(settings, clip)).transcript,
+      onPhase: setTalkPhase,
+      onTranscript: (transcript) => onTranscriptRef.current(transcript),
+      onNotice: setNotice,
+    });
+    talkRef.current = talk;
+    // However the session ends, the panel unmounts: the mic closes with it.
+    return () => talk.dispose();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  function onTalkStart() {
+    setNotice(null);
+    void talkRef.current?.press();
+  }
+
+  function onTalkStop() {
+    void talkRef.current?.release();
+  }
+
   const session = sessionRef.current;
   const live = session?.state() ?? state;
 
@@ -73,9 +115,13 @@ export function LivePanel({
   }
 
   async function onAsk() {
-    if (!session || !question.trim()) return;
-    const text = question.trim();
+    if (!question.trim()) return;
     setQuestion("");
+    await submit(question.trim());
+  }
+
+  async function submit(text: string) {
+    if (!session) return;
     // "save this" is a command, not a question.
     if (SAVE_COMMAND.test(text)) {
       await saveMoment(text);
@@ -130,7 +176,7 @@ export function LivePanel({
         {live.qa.length === 0 && (
           <div className="muted-small">
             Ask about what you're watching — answers use only the live buffer.
-            Type “save this” to keep the current moment.
+            Say or type “save this” to keep the current moment.
           </div>
         )}
         {live.qa.map((x, i) => (
@@ -157,6 +203,33 @@ export function LivePanel({
         ))}
       </div>
 
+      <div className="row">
+        <button
+          className={`talk${talkPhase === "listening" ? " talking" : ""}`}
+          onPointerDown={(e) => {
+            if (e.button !== 0) return;
+            // Capture: the release arrives even if the pointer left the button.
+            e.currentTarget.setPointerCapture(e.pointerId);
+            onTalkStart();
+          }}
+          onPointerUp={onTalkStop}
+          onPointerCancel={onTalkStop}
+          onKeyDown={(e) => {
+            if ((e.key === " " || e.key === "Enter") && !e.repeat) onTalkStart();
+          }}
+          onKeyUp={(e) => {
+            if (e.key === " " || e.key === "Enter") onTalkStop();
+          }}
+          onBlur={onTalkStop}
+          onContextMenu={(e) => e.preventDefault()}
+          disabled={busy || talkPhase === "transcribing"}
+          title="Hold to talk"
+        >
+          {talkPhase === "listening" ? "● Listening… release to ask" : "🎤 Hold to ask"}
+        </button>
+        {talkPhase === "starting" && <span className="meta">Opening the microphone…</span>}
+        {talkPhase === "transcribing" && <span className="meta">Transcribing…</span>}
+      </div>
       <textarea
         rows={2}
         placeholder='Ask a question, or type "save this"…'
@@ -199,7 +272,9 @@ export function LivePanel({
         The live buffer stays on this device and is destroyed when the session
         ends. Questions send a small redacted slice (recent frames + visible
         text) to the configured model. Text is auto-redacted; anything visible
-        inside the frames themselves is not.
+        inside the frames themselves is not. Voice is recorded only while you
+        hold the button and is transcribed by a cloud service (OpenAI Whisper);
+        audio is not stored.
       </div>
     </div>
   );
