@@ -43,14 +43,18 @@ function fakeBrowser() {
       browser.events.onActivated.emit({ tabId, windowId: 10 });
     },
   };
+  // Like Chrome: `url` is only there while the extension has access to the tab.
+  const visibleUrl = (id: number) =>
+    id === SESSION_TAB && browser.readable ? browser.url : undefined;
   vi.stubGlobal("chrome", {
     tabs: {
       ...browser.events,
-      query: async () => [{ id: browser.activeTab, windowId: 10 }],
+      query: async () => [{ id: browser.activeTab, windowId: 10, url: visibleUrl(browser.activeTab) }],
       get: async (id: number) => ({
         id,
         windowId: browser.windowId,
         active: browser.activeTab === id,
+        url: visibleUrl(id),
       }),
       captureVisibleTab: async () => {
         if (!browser.capturable) throw new Error("no activeTab");
@@ -187,6 +191,27 @@ describe("LiveSession tab scope", () => {
       expect(event.listeners.size).toBe(0);
     }
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  // The new page is still loading (no `complete` yet) and the user already
+  // clicked Nova on it, so it can be photographed.
+  it("ends instead of sending a frame of a site the tab navigated to", async () => {
+    await session.start();
+    browser.url = "https://b.example/";
+    await expect(session.ask(settings, "q")).rejects.toThrow(/ended before/);
+    expect(lost).toEqual(["navigated"]);
+    expect(sent).toEqual([]);
+  });
+
+  it.each([
+    ["access was revoked", () => void (browser.readable = false)],
+    ["another site is granted", () => void (browser.url = "https://b.example/")],
+  ])("drops a frame when the tab navigates while it is captured: %s", async (_name, navigate) => {
+    await session.start();
+    browser.duringCapture = navigate;
+    await session.ask(settings, "q").catch(() => {});
+    expect(session.state()?.frames ?? 1).toBe(1);
+    expect(sent.flat()).toHaveLength(sent.length); // never more than the first frame
   });
 
   it("keeps the session on same-origin navigation and on events for other tabs", async () => {

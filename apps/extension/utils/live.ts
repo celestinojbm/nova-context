@@ -61,6 +61,10 @@ export interface LiveSessionState {
   lastError: string | null;
 }
 
+function originOf(url: string | undefined): string | null {
+  return url && URL.canParse(url) ? new URL(url).origin : null;
+}
+
 export class LiveSession {
   private buffer: LiveBuffer | null = null;
   private frameTimer: ReturnType<typeof setInterval> | null = null;
@@ -118,6 +122,7 @@ export class LiveSession {
     if (!tab?.id || !tab.windowId) throw new Error("No active tab for a live session.");
     this.tabId = tab.id;
     this.windowId = tab.windowId;
+    this.origin = originOf(tab.url);
     const buffer = new LiveBuffer(Date.now());
     this.buffer = buffer;
     this.lastError = null;
@@ -199,13 +204,22 @@ export class LiveSession {
     if (this.buffer === buffer && !read) this.loseSurface("navigated");
   }
 
-  private async tabOnScreen(): Promise<boolean> {
-    if (this.tabId == null) return false;
+  /** The session tab if the window is showing it, else null. Ends the session
+   * when the tab is already on another origin: `complete` can come much later
+   * (or never), and by then the user may have granted access to the new site.
+   * Chrome only exposes `url` while Nova has access to the tab. */
+  private async tabOnScreen(): Promise<{ origin: string | null } | null> {
+    if (this.tabId == null) return null;
     try {
       const tab = await chrome.tabs.get(this.tabId);
-      return tab.active && tab.windowId === this.windowId;
+      const origin = originOf(tab.url);
+      if (origin !== null && this.origin !== null && origin !== this.origin) {
+        this.loseSurface("navigated");
+        return null;
+      }
+      return tab.active && tab.windowId === this.windowId ? { origin } : null;
     } catch {
-      return false;
+      return null;
     }
   }
 
@@ -220,7 +234,9 @@ export class LiveSession {
       // captureVisibleTab photographs whatever tab the window shows, so the
       // session tab must be on screen before AND after, with no switch between.
       const activations = this.activations;
-      if (!(await this.tabOnScreen())) {
+      const before = await this.tabOnScreen();
+      if (this.buffer !== buffer) return false;
+      if (!before) {
         this.lastError = OFF_TAB_NOTICE;
         this.onUpdate?.();
         return false;
@@ -229,7 +245,10 @@ export class LiveSession {
         format: "jpeg",
         quality: 60,
       });
-      if (!(await this.tabOnScreen()) || this.activations !== activations) return false;
+      const after = await this.tabOnScreen();
+      // No origin after = access revoked meanwhile: the image may already show
+      // the page the tab navigated to.
+      if (!after?.origin || this.activations !== activations) return false;
       // M19A (D-10): frames must also clear the server's analysis floor. A
       // frame the server cannot certify is DROPPED before reaching the model
       // (redactFrames), so a 640px frame would silently remove all visual
