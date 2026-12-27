@@ -85,7 +85,10 @@ export function LivePanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const talkBlocked = busy || talkPhase === "transcribing";
+
   function onTalkStart() {
+    if (talkBlocked) return;
     setNotice(null);
     void talkRef.current?.press();
   }
@@ -134,6 +137,8 @@ export function LivePanel({
       setState(session.state());
     } catch (err) {
       setNotice((err as Error).message);
+      // Not answered: give it back to retry, unless the box is in use again.
+      setQuestion((current) => (current.trim() ? current : text));
     } finally {
       setBusy(false);
     }
@@ -222,7 +227,9 @@ export function LivePanel({
           }}
           onBlur={onTalkStop}
           onContextMenu={(e) => e.preventDefault()}
-          disabled={busy || talkPhase === "transcribing"}
+          // Not `disabled`: that drops the focus, and a keyboard user would have
+          // to find the button again after every question.
+          aria-disabled={talkBlocked}
           title="Hold to talk"
         >
           {talkPhase === "listening" ? "● Listening… release to ask" : "🎤 Hold to ask"}

@@ -72,6 +72,10 @@ button.talk {
   touch-action: none;
   user-select: none;
 }
+button.talk[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}
 .disclosure {
   font-size: 11px;
   opacity: 0.65;
