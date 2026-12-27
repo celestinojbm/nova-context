@@ -234,6 +234,10 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
   igual que un slug con un escape mal formado (`a%25`) o un id de hecho que no es UUID. No cubre el cuerpo JSON.
   Tests: `m4.test.ts` (auditoría), `m20-memory-fts.test.ts` (namespaces).
 
+- **Emoji cortado en el cuerpo JSON:** un surrogate suelto (la extensión corta el texto a longitud fija) se
+  repara a U+FFFD en vez de dar un 500 y perder la captura (`services/api/src/well-formed-json.ts`).
+  Tests: `well-formed-json.test.ts`, `lone-surrogate-body.test.ts`.
+
 ### 14. Operación: health, readiness, estado, preflight, smoke, mantenimiento, heartbeat
 - **Archivos:** `services/api/src/app.ts` (`/healthz`, `/readyz`), `routes-ops.ts` (`/v1/ops/status`),
   `services/api/src/ops/{preflight,smoke,maintenance,report}.ts`, `services/api/src/env.ts`,
