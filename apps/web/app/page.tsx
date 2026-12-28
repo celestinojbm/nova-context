@@ -1,14 +1,17 @@
 import {
   capturedAfterFor,
+  onboardingStatusResponseSchema,
   parseTimeRange,
   TIME_RANGES,
   type ListContextMomentsResponse,
   type ListProjectsResponse,
   type MemorySearchResponse,
+  type OnboardingStatusResponse,
 } from "@nova/schema";
 import { revalidatePath } from "next/cache";
 import { ConfirmSubmit } from "./components/ConfirmSubmit";
-import { API_URL, apiGet, apiPost, authHeaders } from "./lib/api";
+import { GetStarted } from "./components/GetStarted";
+import { API_URL, PUBLIC_API_URL, apiGet, apiPost, authHeaders } from "./lib/api";
 
 export const dynamic = "force-dynamic";
 
@@ -120,6 +123,18 @@ export default async function TimelinePage({
   }
   const newestQs = filterParams().toString();
   const newestHref = newestQs ? `/?${newestQs}` : "/";
+
+  // Primeros pasos (ROADMAP Horizonte 2): con el timeline vacío de verdad (sin
+  // búsqueda, filtros ni página), quien aún no ha capturado nunca ve qué paso
+  // le falta en vez de un hueco. Si la API no responde o no conoce la ruta,
+  // queda el mensaje de siempre.
+  let onboarding: OnboardingStatusResponse | null = null;
+  if (items.length === 0 && !query && !cursor && !filtered) {
+    const result = await apiGet<unknown>("/v1/onboarding");
+    const parsed = result.ok ? onboardingStatusResponseSchema.safeParse(result.data) : null;
+    if (parsed?.success && !parsed.data.completed) onboarding = parsed.data;
+  }
+  if (onboarding) return <GetStarted status={onboarding} apiUrl={PUBLIC_API_URL} />;
 
   return (
     <>
