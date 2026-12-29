@@ -108,6 +108,11 @@ jobs:
       # Exit: PASS/CONDITIONAL_PASS → 0; FAIL → 1; BLOCKED → 1 (a gate that
       # could not run must not let a PR merge).
       - run: pnpm validate:pr
+      - name: Diagnostico temporal de integracion
+        if: failure()
+        run: |
+          pnpm --filter @nova/api exec vitest run --dir test --reporter=dot > /tmp/api.log 2>&1 || true
+          grep -avE '^\{"level"' /tmp/api.log | grep -aE 'FAIL|AssertionError|Error:|Tests |Test Files' -A14 | tail -220
       # Evidencia EXPLÍCITA del drill de integración S3: no basta con que el gate pase.
       # Si el servicio S3 no funciona, o si el drill se omite, este paso FALLA.
       - name: Evidencia del drill de integración S3 (no puede omitirse)
