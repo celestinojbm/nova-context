@@ -291,6 +291,21 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
   `project-write.test.ts`, `packages/schema/src/enrichment-versions.test.ts` y
   `services/api/test/integration/enrichment-history.test.ts`. El resto, `pnpm build`/`pnpm typecheck`.
 - **Verificar:** `pnpm --filter @nova/web dev` → abrir `http://localhost:3000`.
+- **Primeros pasos (ROADMAP Horizonte 2, «first capture in under 5 minutes»):** hasta la primera
+  captura, el timeline vacío es un checklist de tres pasos (`apps/web/app/components/GetStarted.tsx`):
+  cuenta creada, extensión conectada y primera captura. Enseña el código de emparejamiento ahí mismo
+  (el de Settings) y se actualiza solo cada 5 s y al volver a la pestaña (`AutoRefresh.tsx`; para a
+  los 20 min y con la pestaña oculta). El estado sale de `GET /v1/onboarding`
+  (`services/api/src/{routes-onboarding,onboarding-status}.ts`, contrato en
+  `packages/schema/src/onboarding.ts`): solo estados y fechas, sin escribir eventos ni auditoría.
+  «Extensión conectada» es una sesión de extensión viva ahora (revocada o caducada antes de capturar
+  = pendiente otra vez); «primera captura» es haber capturado alguna vez, también en Modo Vivo y
+  aunque luego se borre (lo recuerda el evento `capture` de la auditoría), así que el checklist no
+  vuelve. Con `NOVA_PUBLIC_API_URL` en la web, el paso de emparejar enseña la URL de la API que
+  hay que poner en la extensión; sin ella no enseña ninguna. Una API sin la ruta deja el mensaje
+  de timeline vacío de siempre. No mide el tiempo: eso es `ops:report`.
+  Tests: `packages/schema/src/onboarding.test.ts`, `services/api/src/onboarding-status.test.ts`,
+  `services/api/test/integration/onboarding-status.test.ts`. El checklist no tiene tests propios de UI.
 
 ## Mantener este mapa
 

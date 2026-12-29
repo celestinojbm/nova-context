@@ -46,6 +46,7 @@ import { registerOpsRoutes } from "./routes-ops.js";
 import { registerNamespaceRoutes } from "./routes-namespaces.js";
 import { registerMediaRoutes } from "./routes-media.js";
 import { registerMomentOpenRoutes } from "./routes-moment-opens.js";
+import { registerOnboardingRoutes } from "./routes-onboarding.js";
 import { TesseractOcrEngine } from "./ocr.js";
 import { HttpNotionApiClient, type NotionApiClient } from "./integrations/notion-api.js";
 import { HttpNotionOAuthClient, type NotionOAuthClient } from "./integrations/notion-oauth.js";
@@ -397,6 +398,8 @@ export async function buildApp({
     itemLock: { enabled: env.NOVA_MEMORY_ITEM_LOCK === "on", timeoutMs: env.NOVA_MEMORY_ITEM_LOCK_TIMEOUT_MS },
   });
   registerIngestStatusRoutes(app, db);
+  // ROADMAP Horizonte 2: pasos que faltan hasta la primera captura.
+  registerOnboardingRoutes(app, db);
 
   app.get("/healthz", async () => {
     await db.query("SELECT 1");

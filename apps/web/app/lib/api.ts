@@ -1,3 +1,4 @@
+import { onboardingApiUrlHint } from "@nova/schema";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 
@@ -10,6 +11,13 @@ import { redirect } from "next/navigation";
  */
 
 export const API_URL = process.env.NOVA_API_URL ?? "http://localhost:3001";
+/**
+ * La URL de la API que el usuario debe poner en la extensión, para enseñarla
+ * en los primeros pasos. Opcional y aparte de `NOVA_API_URL`, que es por donde
+ * ESTE servidor llega a la API y puede ser una dirección interna. Sin ella (o
+ * si no es un origen http(s) limpio) la web no enseña ninguna.
+ */
+export const PUBLIC_API_URL = onboardingApiUrlHint(process.env.NOVA_PUBLIC_API_URL);
 export const SESSION_COOKIE = "nova_session";
 
 export async function sessionToken(): Promise<string | null> {

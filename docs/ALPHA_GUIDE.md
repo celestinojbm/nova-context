@@ -18,14 +18,21 @@ AND explicitly trigger a capture.
 
 ## 3. Install and pair the extension
 
+Until your first capture, the web app's home page is a **Get started**
+checklist that walks you through this section and the next one. It shows the
+pairing code right there and ticks each step by itself, a few seconds after
+you do it — you do not need to reload.
+
 1. Get the extension zip from the operator (or build:
    `pnpm --filter @nova/extension zip`), unzip it.
 2. Chrome → `chrome://extensions` → Developer mode → **Load unpacked** →
    select the unzipped folder.
-3. Web app → **Settings → Browser extension** → generate a pairing code.
-4. Extension side panel → set the API URL (from the operator) → paste the
-   code. The extension gets its own revocable session — it never sees your
-   password. You can revoke it any time in Settings → Sessions.
+3. Web app → home page checklist (or **Settings → Browser extension**) →
+   generate a pairing code.
+4. Extension side panel → set the API URL → paste the code. The checklist
+   shows the API URL if the operator configured it; otherwise the operator
+   gives it to you. The extension gets its own revocable session — it never
+   sees your password. You can revoke it any time in Settings → Sessions.
 
 ## 4. First capture test
 
