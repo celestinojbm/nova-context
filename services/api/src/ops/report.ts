@@ -8,6 +8,7 @@ import {
   type CostPerUser,
   type CostUnitPrices,
 } from "./cost-per-user.js";
+import { computeAsrQuality, type AsrQuality } from "./asr-quality.js";
 
 /**
  * M13 alpha usage report — the real-world feedback loop, aggregated.
@@ -58,6 +59,8 @@ export interface AlphaReport {
   live_bar: LiveBar;
   /** ROADMAP Horizon-2 deliverable "first capture in under 5 min"; see ops/onboarding.ts. */
   onboarding: Onboarding;
+  /** ROADMAP Horizon-2 risk "ASR quality…", same window; see ops/asr-quality.ts. */
+  asr_quality: AsrQuality;
   warnings: string[];
   generated_at: string;
   /** ROADMAP Horizon-2 cost risk. Assumptions, not an invoice; see ops/cost-per-user.ts. */
@@ -127,6 +130,11 @@ export async function runAlphaReport(
     computeLiveBar(db, { days, includeSynthetic: opts.includeSynthetic ?? false }),
     computeOnboarding(db, { days, includeSynthetic: opts.includeSynthetic ?? false }),
   ]);
+
+  const asrQuality = await computeAsrQuality(db, {
+    days,
+    includeSynthetic: opts.includeSynthetic ?? false,
+  });
 
   const mediaBytes = Number(media.rows[0]!.bytes);
   const pending = Number(pendingDeletes.rows[0]!.n);
@@ -199,6 +207,7 @@ export async function runAlphaReport(
     habit_week4: habitWeek4,
     live_bar: liveBar,
     onboarding,
+    asr_quality: asrQuality,
     warnings,
     generated_at: new Date().toISOString(),
     cost_per_user: costPerUser,

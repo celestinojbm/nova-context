@@ -8,7 +8,7 @@ import { runAlphaReport } from "../ops/report.js";
  *
  *   pnpm --filter @nova/api ops:report            # last 14 days
  *   pnpm --filter @nova/api ops:report -- --days=30
- *   pnpm --filter @nova/api ops:report -- --include-synthetic   # count smoke/dev accounts in alpha_bar / habit_week4 / live_bar / onboarding
+ *   pnpm --filter @nova/api ops:report -- --include-synthetic   # count smoke/dev accounts in alpha_bar / habit_week4 / live_bar / onboarding / asr_quality
  *   pnpm --filter @nova/api ops:report -- --cost-prices='{"asr_per_call_usd":0.002}'
  */
 const daysArg = process.argv.find((a) => a.startsWith("--days="));

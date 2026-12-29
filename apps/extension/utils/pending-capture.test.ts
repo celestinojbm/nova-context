@@ -39,7 +39,7 @@ beforeEach(() => {
 
 describe("a capture not saved yet", () => {
   it("comes back whole after the panel closes, with its note, project and key", async () => {
-    const p = { ...newPending(draft), intent: "por qué importa", projectId: "p1" };
+    const p = { ...newPending(draft), intent: "por qué importa", projectId: "p1", transcripts: ["por que importa", ""] };
     expect(await keepPending(p)).toBe(true);
     expect(await loadPending()).toEqual(p);
   });
@@ -68,6 +68,11 @@ describe("a capture not saved yet", () => {
     set.mockRejectedValueOnce(new Error("QUOTA_BYTES quota exceeded"));
     expect(await keepPending(newPending(draft))).toBe(false);
     expect(await keepPending(newPending(draft))).toBe(true);
+  });
+
+  it("reads a capture kept before dictation was recorded", () => {
+    const { transcripts: _, ...old } = newPending(draft);
+    expect(parsePending(old)).toEqual({ ...old, transcripts: [] });
   });
 
   it("ignores a malformed value", () => {
