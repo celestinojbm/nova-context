@@ -11,6 +11,7 @@ import {
 } from "@nova/model-router";
 import {
   createContextMomentRequestSchema,
+  imageRedactionReportSchema,
   listMomentsQuerySchema,
   type ContextMoment,
   type ContextMomentWithMedia,
@@ -30,6 +31,7 @@ import { z } from "zod";
 import type { Env } from "./env.js";
 import { Analytics } from "./analytics.js";
 import { createActionQueue, createEnrichmentQueue, type EnrichmentJob } from "./queue.js";
+import { momentIdForCapture, parseCaptureKey } from "./capture-key.js";
 import { wellFormedJson } from "./well-formed-json.js";
 import { registerAuth, requireAuth } from "./auth/plugin.js";
 import { createRateLimiter } from "./auth/rate-limit.js";
@@ -401,6 +403,46 @@ export async function buildApp({
     return { ok: true };
   });
 
+  /** The answer for a capture that is already stored, or null. */
+  async function replayCapture(
+    userId: string,
+    momentId: string,
+  ): Promise<CreateContextMomentResponse | null> {
+    const { rows } = await db.query<MomentRow>(
+      `SELECT ${MOMENT_COLUMNS} FROM context_moments WHERE id = $1 AND user_id = $2`,
+      [momentId, userId],
+    );
+    if (!rows[0]) return null;
+    const moment = rowToMoment(rows[0]);
+    const [withMedia] = await attachMedia([moment]);
+    const { rows: tasks } = await db.query<{ id: string; title: string }>(
+      "SELECT id, title FROM tasks WHERE moment_id = $1 AND user_id = $2 ORDER BY created_at LIMIT 1",
+      [momentId, userId],
+    );
+    return {
+      id: moment.id,
+      project_id: moment.project_id,
+      summary: moment.summary,
+      captured_at: moment.captured_at,
+      redaction_state: moment.redaction_state,
+      enrichment: {
+        status:
+          moment.enrichment_status === "completed"
+            ? "done"
+            : moment.enrichment_status === "pending" || moment.enrichment_status === "processing"
+              ? "queued"
+              : "skipped",
+        job_id: null,
+      },
+      suggested_projects: [],
+      image_redaction: imageRedactionReportSchema.parse(moment.image_redaction),
+      media: withMedia?.media ?? [],
+      links: { self: `/v1/context/moments/${moment.id}` },
+      intent: moment.intent_parsed ?? null,
+      task: tasks[0] ?? null,
+    };
+  }
+
   app.post("/v1/context/moments", async (req, reply) => {
     const parsed = createContextMomentRequestSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -414,6 +456,23 @@ export async function buildApp({
     }
     const body = parsed.data;
     const userId = requireAuth(req).userId;
+
+    // A client that lost the answer (network drop, closed panel) sends the
+    // same capture again with the same Idempotency-Key. Without this it was
+    // stored twice, with two tasks. Checked before redaction and OCR so a
+    // retry is cheap.
+    const captureKey = parseCaptureKey(req.headers["idempotency-key"]);
+    if (captureKey === "invalid") {
+      return reply.code(400).send({
+        error: "invalid_request",
+        issues: [{ path: "idempotency-key", message: "must be a UUID" }],
+      });
+    }
+    const momentId = captureKey ? momentIdForCapture(userId, captureKey) : null;
+    if (momentId) {
+      const saved = await replayCapture(userId, momentId);
+      if (saved) return reply.code(200).send(saved);
+    }
 
     if (body.project_id) {
       const { rowCount } = await db.query(
@@ -503,8 +562,9 @@ export async function buildApp({
     const ingestExpiresAt = enrichmentQueue ? new Date(Date.now() + INGEST_TTL_MS) : null;
     const { rows } = await db.query<MomentRow>(
       `INSERT INTO context_moments
-         (user_id, project_id, source_mode, source_meta, payload, extracted_text, intent_text, intent_parsed, enrichment_status, redaction_state, image_redaction, ocr_text, enrichment_wait_reason, enrichment_expires_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+         (user_id, project_id, source_mode, source_meta, payload, extracted_text, intent_text, intent_parsed, enrichment_status, redaction_state, image_redaction, ocr_text, enrichment_wait_reason, enrichment_expires_at, id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, COALESCE($15::uuid, gen_random_uuid()))
+       ON CONFLICT (id) DO NOTHING
        RETURNING ${MOMENT_COLUMNS}`,
       [
         userId,
@@ -521,9 +581,16 @@ export async function buildApp({
         imageOutcome.ocrText,
         enrichmentQueue ? "queued" : null,
         ingestExpiresAt,
+        momentId,
       ],
     );
-    const moment = rowToMoment(rows[0]!);
+    if (!rows[0]) {
+      // Two sends of the same capture at once: the other one stored it.
+      const saved = momentId ? await replayCapture(userId, momentId) : null;
+      if (saved) return reply.code(200).send(saved);
+      return reply.code(409).send({ error: "capture_conflict" });
+    }
+    const moment = rowToMoment(rows[0]);
 
     // M8: persist redacted images through the pipeline and reference them.
     let momentMedia: MomentMediaRef[] = [];
