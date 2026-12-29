@@ -134,6 +134,10 @@ describe.skipIf(!databaseUrl)("M20: memory full-text ranking", () => {
     for (const slug of ["asistente%2Fclaude", "asistente%252Fclaude"]) {
       expect(await status("GET", `/v1/namespaces/${slug}/memory`), slug).toBe(200);
     }
+    // Un salto de línea en el slug (el "." de una regex no lo cruza).
+    for (const slug of ["a%0Ab", "a%E2%80%A8b"]) {
+      expect(await status("PATCH", `/v1/namespaces/${slug}/memory/${id}`, { content: "x" }), slug).toBe(404);
+    }
     // 36 caracteres del alfabeto de un UUID, pero no un UUID.
     for (const bad of ["-".repeat(36), "a".repeat(36)]) {
       expect(await status("PATCH", `/v1/namespaces/asistente/claude/memory/${bad}`, { content: "x" }), bad).toBe(404);

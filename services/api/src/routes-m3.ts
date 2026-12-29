@@ -145,11 +145,13 @@ export function registerM3Routes(app: FastifyInstance, deps: M3RouteDeps): void 
    * a single JSON document. User-owned data, out in one request.
    */
   app.get("/v1/export", async (req, reply) => {
+    // Outside years 1–9999, toISOString() writes a year Postgres rejects (a 500).
+    const day = z.coerce.date().refine((d) => d.getUTCFullYear() >= 1 && d.getUTCFullYear() <= 9999);
     const query = z
       .object({
         project_id: z.string().uuid().optional(),
-        from: z.coerce.date().optional(),
-        to: z.coerce.date().optional(),
+        from: day.optional(),
+        to: day.optional(),
       })
       .safeParse(req.query);
     if (!query.success) return reply.code(400).send({ error: "invalid_request" });

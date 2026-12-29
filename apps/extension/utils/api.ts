@@ -124,10 +124,15 @@ export async function disconnect(settings: ExtensionSettings): Promise<void> {
 export async function postMoment(
   settings: ExtensionSettings,
   body: CreateContextMomentRequest,
+  /** The same key on every retry of one capture, so it is stored once. */
+  captureKey?: string,
 ): Promise<CreateContextMomentResponse> {
   const res = await authFetch(settings, "/v1/context/moments", {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: {
+      "content-type": "application/json",
+      ...(captureKey ? { "idempotency-key": captureKey } : {}),
+    },
     body: JSON.stringify({ ...body, strict_image_redaction: settings.strictRedaction }),
   });
   if (!res.ok) {

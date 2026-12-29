@@ -16,6 +16,7 @@ export const LIVE_LIMITS = {
   maxFrameBytes: 400_000, // per downscaled frame (base64)
   maxBufferBytes: 6_000_000, // total buffer budget; drop-oldest beyond
   maxTextSnippets: 12,
+  maxTextSnippetChars: 20_000, // per snippet sent with a question
   maxQaExchanges: 10,
   qaFramesPerRequest: 3, // most recent frames sent with a question
 } as const;
@@ -47,7 +48,7 @@ export const liveAnswerRequestSchema = z
           .default([]),
         // Recent visible-text snippets, oldest first.
         text_snippets: z
-          .array(z.string().max(20_000))
+          .array(z.string().max(LIVE_LIMITS.maxTextSnippetChars))
           .max(LIVE_LIMITS.maxTextSnippets)
           .default([]),
         recent_qa: z.array(liveQaExchangeSchema).max(LIVE_LIMITS.maxQaExchanges).default([]),

@@ -124,7 +124,18 @@ export class LiveBuffer {
       .map((f) => f.dataUrl);
   }
 
+  /** Newest-last snippets for a Q&A request, each cut to what the API accepts:
+   * a page can hold more text than that, and one long snippet would get every
+   * question rejected. */
   recentTextSnippets(max: number = this.limits.maxTextSnippets): string[] {
+    const chars = this.limits.maxTextSnippetChars;
+    return this.fullTextSnippets(max).map((t) =>
+      // Never end in half a surrogate pair.
+      t.length > chars ? t.slice(0, chars).replace(/[\uD800-\uDBFF]$/, "") : t,
+    );
+  }
+
+  private fullTextSnippets(max: number): string[] {
     return this.entries
       .filter((e): e is TextEntry => e.kind === "text")
       .slice(-max)
@@ -141,7 +152,7 @@ export class LiveBuffer {
     const frames = this.recentFrames(1);
     return {
       frame: frames[frames.length - 1] ?? null,
-      textSnippets: this.recentTextSnippets(3),
+      textSnippets: this.fullTextSnippets(3),
       qa: this.recentQa().slice(-3),
       startedAt: this.startedAt,
       savedAt: now,

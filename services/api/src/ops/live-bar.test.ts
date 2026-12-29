@@ -9,6 +9,7 @@ import {
 /** Inputs that clear the three Thesis 2 bars (docs/MVP_SCOPE.md §1). */
 const passing: LiveBarInputs = {
   window_days: 14,
+  measured_days: 14,
   live_sessions_started: 20,
   live_sessions_with_save: 10, // 10/20 = 0.5 > 0.4
   live_moments_saved: 31,      // several saves per session: must not affect the rate
@@ -126,6 +127,7 @@ describe("evaluateLiveBar", () => {
   it("reports `incomplete` when every metric is insufficient_data", () => {
     const bar = evaluateLiveBar({
       window_days: 14,
+      measured_days: 14,
       live_sessions_started: 0,
       live_sessions_with_save: 0,
       live_moments_saved: 0,
@@ -182,8 +184,8 @@ describe("evaluateLiveBar", () => {
     expect(bar.metrics.live_user_groundedness).toMatchObject({ value: 0.8, status: "pass" });
   });
 
-  it("window_days is passed through to the output", () => {
-    const bar = evaluateLiveBar({ ...passing, window_days: 7 });
-    expect(bar.window_days).toBe(7);
+  it("window_days and measured_days are passed through to the output", () => {
+    const bar = evaluateLiveBar({ ...passing, window_days: 7, measured_days: 3.5 });
+    expect(bar).toMatchObject({ window_days: 7, measured_days: 3.5 });
   });
 });

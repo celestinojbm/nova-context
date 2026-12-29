@@ -1,4 +1,5 @@
 import type pg from "pg";
+import { EVENTS_PRUNED_BEFORE_SQL } from "./maintenance.js";
 
 /**
  * Horizon-2 Thesis 2 (Live Context Mode) success metrics — docs/MVP_SCOPE.md
@@ -24,6 +25,11 @@ import type pg from "pg";
  *     Instead sessions-with-a-save is capped at the sessions started, PER
  *     USER: a start event that was lost, or that fell just before the window,
  *     can neither push the rate over 100% nor offset another user's sessions.
+ *   - Pruned events: `ops:maintenance --apply --prune-events-days=N` deletes
+ *     old product_events but not the moments, so saves would outlive the
+ *     sessions they belong to and inflate live_save_rate. When a prune reached
+ *     into the window, everything is measured from its cutoff on instead;
+ *     `measured_days` says how many days that leaves.
  *   - live_user_groundedness counts props.rating ("up" | "down"), written by
  *     POST /v1/live/answers/:id/rating on the answer's own event: one rating
  *     per answer, the last one wins. Unrated answers are left out, so the rate
@@ -63,6 +69,8 @@ export const LIVE_BAR_MIN_SAMPLE = 5;
 
 export interface LiveBarInputs {
   window_days: number;
+  /** Days actually measured: less than window_days after a prune inside it. */
+  measured_days: number;
   /** live_session_started events in the window. */
   live_sessions_started: number;
   /** Of those, sessions with ≥1 saved moment (numerator; ≤ live_sessions_started). */
@@ -97,6 +105,8 @@ export interface LiveBarMetric {
 
 export interface LiveBar {
   window_days: number;
+  /** Less than window_days when events inside the window have been pruned. */
+  measured_days: number;
   verdict: "met" | "not_met" | "incomplete";
   metrics: {
     /** > 40 %: live_sessions_with_save / live_sessions_started. */
@@ -158,6 +168,7 @@ function metric(
 export function evaluateLiveBar(inputs: LiveBarInputs): LiveBar {
   const {
     window_days,
+    measured_days,
     live_sessions_started,
     live_sessions_with_save,
     live_moments_saved,
@@ -204,6 +215,7 @@ export function evaluateLiveBar(inputs: LiveBarInputs): LiveBar {
 
   return {
     window_days,
+    measured_days,
     verdict,
     metrics: {
       live_save_rate: saveMetric,
@@ -248,6 +260,7 @@ export async function collectLiveBarInputs(
 
   // The population filter mirrors alpha-bar.ts; keep both in step.
   const { rows } = await db.query<{
+    measured_days: number;
     started: string;
     with_save: string;
     moments: string;
@@ -258,7 +271,11 @@ export async function collectLiveBarInputs(
     timed: string;
     latency_p50_ms: number | null;
   }>(
-    `WITH pop AS (
+    `WITH bounds AS (
+      -- greatest() ignores NULL: without a prune, the window start.
+      SELECT greatest(now() - make_interval(days => $1::int), ${EVENTS_PRUNED_BEFORE_SQL}) AS since
+    ),
+    pop AS (
       SELECT u.id FROM users u
       WHERE u.deleted_at IS NULL
         AND ($3::uuid[] IS NULL OR u.id = ANY($3::uuid[]))
@@ -278,7 +295,7 @@ export async function collectLiveBarInputs(
                          AND e.props->>'rating' = 'up') AS rated_up
       FROM product_events e JOIN pop ON pop.id = e.user_id
       WHERE e.event IN ('live_session_started', 'live_question_asked')
-        AND e.created_at > now() - make_interval(days => $1::int)
+        AND e.created_at > (SELECT since FROM bounds)
       GROUP BY e.user_id
     ),
     -- CASE, not AND: only it guarantees the cast never sees a non-number.
@@ -288,7 +305,7 @@ export async function collectLiveBarInputs(
                     THEN (e.props->>'latency_ms')::float8 END AS ms
         FROM product_events e JOIN pop ON pop.id = e.user_id
         WHERE e.event = 'live_question_asked'
-          AND e.created_at > now() - make_interval(days => $1::int)
+          AND e.created_at > (SELECT since FROM bounds)
       ) t WHERE ms >= 0
     ),
     saved AS (
@@ -297,10 +314,11 @@ export async function collectLiveBarInputs(
         count(DISTINCT coalesce(m.payload->'live_session'->>'started_at', '')) AS sessions
       FROM context_moments m JOIN pop ON pop.id = m.user_id
       WHERE m.source_mode = 'live_context'
-        AND m.created_at > now() - make_interval(days => $1::int)
+        AND m.created_at > (SELECT since FROM bounds)
       GROUP BY m.user_id
     )
     SELECT
+      (SELECT extract(epoch FROM now() - since) / 86400 FROM bounds)::float8 AS measured_days,
       coalesce(sum(ev.started), 0) AS started,
       coalesce(sum(least(coalesce(ev.started, 0), coalesce(saved.sessions, 0))), 0) AS with_save,
       coalesce(sum(saved.moments), 0) AS moments,
@@ -317,6 +335,7 @@ export async function collectLiveBarInputs(
   const r = rows[0]!;
   return {
     window_days: days,
+    measured_days: round(Number(r.measured_days), 1),
     live_sessions_started: Number(r.started),
     live_sessions_with_save: Number(r.with_save),
     live_moments_saved: Number(r.moments),

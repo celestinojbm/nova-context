@@ -226,13 +226,20 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
   latencia se mide en la API desde que llegan las cabeceras: incluye la subida del cuerpo (los
   frames), pero no la captura en el cliente ni el resto de la red, así que es una cota inferior
   (`latency_note: "server_side_lower_bound"`); los eventos anteriores a la instrumentación no
-  cuentan y, sin 5 respuestas medidas, el `verdict` no puede ser `met`. Misma ventana y población
+  cuentan y, sin 5 respuestas medidas, el `verdict` no puede ser `met`. Si `ops:maintenance --apply
+  --prune-events-days=N` borró eventos dentro de la ventana, todo `live_bar` se mide desde ese corte
+  (`measured_days` < `window_days`), para no contar guardados de sesiones ya borradas. Misma ventana y población
   que `alpha_bar` (sin cuentas sintéticas salvo `--include-synthetic`). Código: `services/api/src/ops/live-bar.ts`. Tests:
   `services/api/src/ops/live-bar.test.ts`, `services/api/test/integration/{alpha-bar,m3}.test.ts`.
-- **Byte NUL (`%00`) en la query:** cualquier ruta autenticada responde `400 invalid_request` (hook en
-  `services/api/src/app.ts`), porque Postgres no lo admite en texto; en el slug de un namespace es un 404,
-  igual que un slug con un escape mal formado (`a%25`) o un id de hecho que no es UUID. No cubre el cuerpo JSON.
-  Tests: `m4.test.ts` (auditoría), `m20-memory-fts.test.ts` (namespaces).
+- **Byte NUL en la query (`%00`) o en el cuerpo JSON (`\u0000`, también en claves y anidado):** cualquier
+  ruta responde `400 invalid_request` (hooks en `services/api/src/app.ts`), porque Postgres no lo admite en
+  texto ni en jsonb. Sin sesión, las rutas protegidas siguen dando 401. En el slug de un namespace es un 404,
+  igual que un slug con un escape mal formado (`a%25`) o un id de hecho que no es UUID.
+  Tests: `m4.test.ts` (auditoría), `m20-memory-fts.test.ts` (namespaces), `nul-body.test.ts` (cuerpo).
+
+- **Emoji cortado en el cuerpo JSON:** un surrogate suelto (la extensión corta el texto a longitud fija) se
+  repara a U+FFFD en vez de dar un 500 y perder la captura (`services/api/src/well-formed-json.ts`).
+  Tests: `well-formed-json.test.ts`, `lone-surrogate-body.test.ts`.
 
 ### 14. Operación: health, readiness, estado, preflight, smoke, mantenimiento, heartbeat
 - **Archivos:** `services/api/src/app.ts` (`/healthz`, `/readyz`), `routes-ops.ts` (`/v1/ops/status`),

@@ -5,7 +5,9 @@ import { buildApp } from "../../src/app.js";
 import { migrate } from "../../src/db/migrate.js";
 import { loadEnv } from "../../src/env.js";
 import { collectAlphaBarInputs, computeAlphaBar } from "../../src/ops/alpha-bar.js";
+import type { ObjectStore } from "../../src/media/object-store.js";
 import { collectLiveBarInputs, computeLiveBar } from "../../src/ops/live-bar.js";
+import { runMaintenance } from "../../src/ops/maintenance.js";
 import { runAlphaReport } from "../../src/ops/report.js";
 import { createUser, type TestUser } from "./helpers.js";
 
@@ -537,6 +539,7 @@ describe.skipIf(!databaseUrl)("live_bar (MVP_SCOPE Thesis 2 metrics)", () => {
     await seedSave(user, session(1), { ageDays: 10 });
     expect(await collectLiveBarInputs(db, { days: 7, userIds: [user] })).toEqual({
       window_days: 7,
+      measured_days: 7,
       live_sessions_started: 2,
       live_sessions_with_save: 0,
       live_moments_saved: 0,
@@ -547,6 +550,50 @@ describe.skipIf(!databaseUrl)("live_bar (MVP_SCOPE Thesis 2 metrics)", () => {
       live_answers_timed: 0,
       live_answer_latency_p50_seconds: null,
     });
+  });
+
+  it("does not turn a fail into a pass when old session events are pruned", async () => {
+    // Ages in years: the prune below can only touch this test's own events.
+    const YEAR = 365;
+    const user = await seedUser();
+    // 5 of 15 old sessions and 2 of 5 recent ones were saved: 35 %, then 40 %.
+    await seedEvents(user, "live_session_started", 15, { ageDays: 3500 });
+    for (let i = 0; i < 5; i++) await seedSave(user, session(i), { ageDays: 3500 });
+    await seedEvents(user, "live_session_started", 5);
+    for (let i = 5; i < 7; i++) await seedSave(user, session(i));
+    const measure = (days: number) => computeLiveBar(db, { days, userIds: [user] });
+
+    const before = await measure(10 * YEAR);
+    expect(before.metrics.live_save_rate).toMatchObject({ value: 0.35, status: "fail", sample: 20 });
+    expect(before.measured_days).toBe(10 * YEAR);
+
+    const { rows: known } = await db.query<{ id: string }>(`SELECT id FROM ops_maintenance_runs`);
+    // Media cleanup is not under test: a store that fails only fails that section.
+    const prune = (apply: boolean, years: number) =>
+      runMaintenance(db, {} as ObjectStore, { apply, pruneEventsDays: years * YEAR });
+    try {
+      await prune(false, 9); // a dry run deletes nothing
+      await prune(true, 20); // nothing that old: deletes nothing either
+      expect(await measure(10 * YEAR)).toEqual(before);
+
+      await prune(true, 9);
+      // The saves of pruned sessions leave the numerator with them.
+      const after = await measure(10 * YEAR);
+      expect(after.metrics.live_save_rate).toMatchObject({ value: 0.4, status: "fail", sample: 5 });
+      expect(after.detail).toMatchObject({ live_sessions_with_save: 2, live_moments_saved: 2 });
+      expect(after).toMatchObject({ window_days: 10 * YEAR, measured_days: 9 * YEAR });
+
+      // A window that starts after the cutoff is unaffected.
+      expect(await measure(1)).toMatchObject({
+        measured_days: 1,
+        detail: { live_sessions_started: 5, live_sessions_with_save: 2 },
+      });
+    } finally {
+      await db.query(
+        `DELETE FROM ops_maintenance_runs WHERE job = 'retention' AND id <> ALL($1::uuid[])`,
+        [known.map((r) => r.id)],
+      );
+    }
   });
 
   it("excludes synthetic accounts by default and deleted users always", async () => {

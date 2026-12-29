@@ -1,5 +1,6 @@
 import type pg from "pg";
 import { ALPHA_BAR_MIN_SAMPLE, ALPHA_BAR_TARGETS } from "./alpha-bar.js";
+import { EVENTS_PRUNED_BEFORE_SQL } from "./maintenance.js";
 
 /**
  * The habit signal, measured where the docs define it: in each user's WEEK 4.
@@ -183,12 +184,7 @@ export async function collectHabitWeek4Inputs(
     median_return_days: number | null;
   }>(
     `WITH ref AS (SELECT coalesce($1::timestamptz, now()) AS now),
-    pruned AS (
-      -- Same interval arithmetic as the sweep in maintenance.ts.
-      SELECT max(ran_at - ((report->'product_events'->>'prune_days') || ' days')::interval) AS before
-      FROM ops_maintenance_runs
-      WHERE mode = 'apply' AND (report->'product_events'->>'deleted')::bigint > 0
-    ),
+    pruned AS (SELECT ${EVENTS_PRUNED_BEFORE_SQL} AS before),
     cohort AS (
       SELECT u.id,
              u.created_at + interval '504 hours' AS week_start,

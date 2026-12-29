@@ -28,6 +28,15 @@ import {
   watchCaptureRequests,
   type CaptureRequest,
 } from "../../utils/capture-shortcut.js";
+import {
+  clearPending,
+  keepPending,
+  loadPending,
+  newPending,
+  readyToSend,
+  suggestProject,
+  type PendingCapture,
+} from "../../utils/pending-capture.js";
 import { LivePanel } from "./LivePanel.js";
 import { PushToTalkRecorder } from "../../utils/voice.js";
 
@@ -38,10 +47,19 @@ type PanelState = "idle" | "capturing" | "confirm" | "submitting" | "live";
 
 export function App() {
   const [state, setState] = useState<PanelState>("idle");
-  const [draft, setDraft] = useState<CaptureDraft | null>(null);
-  const [intent, setIntent] = useState("");
+  const [pending, setPending] = useState<PendingCapture | null>(null);
+  const [restored, setRestored] = useState(false);
+  const draft = pending?.draft ?? null;
+  const intent = pending?.intent ?? "";
+  const projectId = pending?.projectId ?? "";
+  const edit = (change: (p: PendingCapture) => Partial<PendingCapture>) =>
+    setPending((prev) => (prev ? { ...prev, ...change(prev) } : prev));
+  // The capture on screen now. An answer that comes back late (transcript,
+  // project suggestion) belongs to the capture it was asked for: if that one was
+  // cancelled or saved meanwhile, it must not land in the next.
+  const onScreen = useRef<CaptureDraft | null>(null);
+  onScreen.current = draft;
   const [projects, setProjects] = useState<Array<{ id: string; name: string }>>([]);
-  const [projectId, setProjectId] = useState<string>("");
   const [suggestion, setSuggestion] = useState<ProjectSuggestion | null>(null);
   const [settings, setSettings] = useState<ExtensionSettings | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -75,7 +93,8 @@ export function App() {
       const next = (changes.deviceToken?.newValue as string | undefined) ?? "";
       setSettings((prev) => (prev ? { ...prev, deviceToken: next } : prev));
       if (!next) {
-        setState("idle");
+        // An unsaved capture waits on its card and shows again on reconnect.
+        setState((prev) => (prev === "confirm" || prev === "submitting" ? "confirm" : "idle"));
         setError(null);
         setSessionNotice("Your Nova session expired or was revoked — reconnect below.");
       }
@@ -93,11 +112,27 @@ export function App() {
     return watchCaptureRequests(setShortcutRequest);
   }, []);
 
+  // The panel was closed with a capture still unsaved: bring it back. Nothing
+  // can be captured until this has answered, so it never replaces a new one.
+  useEffect(() => {
+    void loadPending().then((pending) => {
+      if (pending) {
+        setPending(pending);
+        setState("confirm");
+      }
+      setRestored(true);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (pending) void keepPending(pending);
+  }, [pending]);
+
   // A notice about the shortcut is about the current screen; it goes with it.
   useEffect(() => setShortcutNotice(null), [state]);
 
   useEffect(() => {
-    if (!shortcutRequest) return;
+    if (!shortcutRequest || !restored) return;
     const decision = decideShortcut(shortcutRequest, {
       consented,
       connected: settings ? settings.deviceToken !== "" : null,
@@ -110,7 +145,7 @@ export function App() {
     else setShortcutNotice(decision.notice);
     // onCapture only reads `settings`, which is a dependency.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shortcutRequest, consented, settings, state]);
+  }, [shortcutRequest, restored, consented, settings, state]);
 
   async function onCapture(request?: CaptureRequest) {
     if (!settings) return;
@@ -120,7 +155,7 @@ export function App() {
     trackEvent(settings, "instant_capture_started", { via: request ? "shortcut" : "button" });
     try {
       const captured = await captureActiveTab(settings.captureMode, request?.tabId);
-      setDraft(captured);
+      setPending(newPending(captured));
       setState("confirm");
     } catch (err) {
       setError((err as Error).message);
@@ -137,9 +172,10 @@ export function App() {
       intent_text: text.trim() || null,
       url: currentDraft?.page.url ?? null,
     });
+    if (onScreen.current !== currentDraft) return;
     const top = suggestions[0] ?? null;
     setSuggestion(top);
-    if (top) setProjectId((prev) => prev || top.id);
+    if (top) edit((p) => suggestProject(p, top.id));
   }
 
   async function onTalkStart() {
@@ -160,10 +196,13 @@ export function App() {
     setTranscribing(true);
     try {
       const { transcript } = await transcribeAudio(settings, clip);
+      if (onScreen.current !== draft) return;
       // Transcript is editable text — append to whatever was already typed.
-      const nextText = [intent.trim(), transcript].filter(Boolean).join(" ");
-      setIntent(nextText);
-      void refreshSuggestion(nextText, draft);
+      // Read the current text, not the one from when the clip was sent: what
+      // the user typed while it was being transcribed must stay.
+      const join = (typed: string) => [typed.trim(), transcript].filter(Boolean).join(" ");
+      edit((p) => ({ intent: join(p.intent) }));
+      void refreshSuggestion(join(intent), draft);
     } catch (err) {
       setError(
         err instanceof TranscriptionUnavailable
@@ -175,20 +214,28 @@ export function App() {
     }
   }
 
+  function discardPending() {
+    setPending(null);
+    setSuggestion(null);
+    void clearPending();
+  }
+
   async function onSubmit() {
-    if (!draft || !settings) return;
+    if (!pending || !settings) return;
     setState("submitting");
     setError(null);
+    const sending = readyToSend(pending);
+    setPending(sending);
     try {
-      const body = toCreateMomentRequest(draft, intent, projectId || null);
-      const created = await postMoment(settings, body);
+      // Kept before it is sent: if the panel closes now, the retry carries the
+      // same key and Nova stores one capture, not two.
+      await keepPending(sending);
+      const body = toCreateMomentRequest(sending.draft, sending.intent, sending.projectId || null);
+      const created = await postMoment(settings, body, sending.key);
       const parts = [`Saved moment ${created.id.slice(0, 8)}…`];
       if (created.task) parts.push(`Task created: “${created.task.title}”`);
       setSuccess(parts.join(" "));
-      setDraft(null);
-      setIntent("");
-      setSuggestion(null);
-      setProjectId("");
+      discardPending();
       setState("idle");
     } catch (err) {
       setError((err as Error).message);
@@ -200,10 +247,7 @@ export function App() {
   function onCancel() {
     recorderRef.current.release();
     setListening(false);
-    setDraft(null);
-    setIntent("");
-    setSuggestion(null);
-    setProjectId("");
+    discardPending();
     setState("idle");
   }
 
@@ -222,6 +266,9 @@ export function App() {
     setSettings({ ...settings, deviceToken: "", accountEmail: "" });
     setProjects([]);
     setSessionNotice(null);
+    // Signing out on purpose is not a lost session: leave nothing for whoever
+    // connects next.
+    discardPending();
     setState("idle");
   }
 
@@ -241,7 +288,7 @@ export function App() {
       </div>
     );
   }
-  if (consented === null) {
+  if (consented === null || !restored) {
     return <div className="panel"><h1>Nova Context</h1></div>;
   }
 
@@ -338,7 +385,7 @@ export function App() {
             rows={3}
             placeholder="e.g. create a task to compare this with alternatives, for the pricing project"
             value={intent}
-            onChange={(e) => setIntent(e.target.value)}
+            onChange={(e) => edit(() => ({ intent: e.target.value }))}
             onBlur={() => void refreshSuggestion(intent, draft)}
             disabled={state === "submitting"}
           />
@@ -347,7 +394,7 @@ export function App() {
           <select
             id="project"
             value={projectId}
-            onChange={(e) => setProjectId(e.target.value)}
+            onChange={(e) => edit(() => ({ projectId: e.target.value }))}
             disabled={state === "submitting"}
           >
             <option value="">— none yet —</option>
@@ -370,7 +417,8 @@ export function App() {
             <button
               className="primary"
               onClick={() => void onSubmit()}
-              disabled={state === "submitting"}
+              // Saving now would store the note without what was just dictated.
+              disabled={state === "submitting" || transcribing}
             >
               {state === "submitting" ? "Saving…" : "Save moment"}
             </button>
@@ -430,6 +478,8 @@ export function App() {
             <button
               onClick={() => {
                 trackEvent(settings, "consent_reset");
+                discardPending();
+                setState("idle");
                 void resetConsent().then(() => setConsented(false));
               }}
             >

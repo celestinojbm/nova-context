@@ -67,6 +67,17 @@ async function sweep(
   return { count, deleted: del.rowCount ?? 0 };
 }
 
+/**
+ * Scalar SQL: the time before which product_events may be gone, or NULL if a
+ * prune never deleted any. Metrics that compare events with rows that are not
+ * pruned (captures) need it. Same interval arithmetic as the sweep below.
+ */
+export const EVENTS_PRUNED_BEFORE_SQL = `(
+  SELECT max(ran_at - ((report->'product_events'->>'prune_days') || ' days')::interval)
+  FROM ops_maintenance_runs
+  WHERE mode = 'apply' AND (report->'product_events'->>'deleted')::bigint > 0
+)`;
+
 export async function runMaintenance(
   db: pg.Pool,
   store: ObjectStore,
