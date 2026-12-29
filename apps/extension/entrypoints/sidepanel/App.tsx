@@ -34,6 +34,7 @@ import {
   loadPending,
   newPending,
   readyToSend,
+  suggestProject,
   type PendingCapture,
 } from "../../utils/pending-capture.js";
 import { LivePanel } from "./LivePanel.js";
@@ -168,7 +169,7 @@ export function App() {
     });
     const top = suggestions[0] ?? null;
     setSuggestion(top);
-    if (top) edit((p) => ({ projectId: p.projectId || top.id }));
+    if (top) edit((p) => suggestProject(p, top.id));
   }
 
   async function onTalkStart() {

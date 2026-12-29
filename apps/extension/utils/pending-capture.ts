@@ -40,6 +40,17 @@ export function readyToSend(p: PendingCapture): PendingCapture {
   };
 }
 
+/**
+ * Nova's suggested project is preselected only until the first attempt, and
+ * never over the user's choice. The suggestion is asked for when the note
+ * loses focus, which pressing Save also does, so its answer lands after the
+ * capture was sent: applied then, it would count as a change and give the
+ * retry a new key, storing the capture twice.
+ */
+export function suggestProject(p: PendingCapture, projectId: string): Partial<PendingCapture> {
+  return p.sent || p.projectId ? {} : { projectId };
+}
+
 /** Each window has its own panel, so each keeps its own capture. */
 export const pendingKey = (windowId: number | undefined) => `pendingCapture:${windowId ?? 0}`;
 

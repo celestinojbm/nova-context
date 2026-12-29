@@ -8,6 +8,7 @@ import {
   newPending,
   parsePending,
   readyToSend,
+  suggestProject,
 } from "./pending-capture";
 
 const draft = {
@@ -87,6 +88,21 @@ describe("retrying", () => {
     const note = readyToSend({ ...first, intent: "a, corregido" });
     expect(note.key).not.toBe(first.key);
     expect(readyToSend({ ...note, projectId: "p2" }).key).not.toBe(note.key);
+  });
+
+  it("keeps the key when Nova's project suggestion arrives after the send", () => {
+    // Pressing Save takes the focus off the note, which asks for a suggestion;
+    // its answer comes back while the capture is on its way, or already lost.
+    const first = readyToSend({ ...newPending(draft), intent: "a" });
+    const later = { ...first, ...suggestProject(first, "p1") };
+    expect(later.projectId).toBe("");
+    expect(readyToSend(later).key).toBe(first.key);
+  });
+
+  it("preselects the suggested project before the first send, never over the user's choice", () => {
+    const fresh = newPending(draft);
+    expect(suggestProject(fresh, "p1")).toEqual({ projectId: "p1" });
+    expect(suggestProject({ ...fresh, projectId: "p2" }, "p1")).toEqual({});
   });
 
   it("sends the key as Idempotency-Key", async () => {
