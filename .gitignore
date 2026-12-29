@@ -23,3 +23,4 @@ var/
 
 # Redis RDB snapshot written when redis-server runs from the repo root (local tests)
 dump.rdb
+.demo/
