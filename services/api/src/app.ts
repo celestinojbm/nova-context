@@ -42,6 +42,7 @@ import { storeFromEnv, type ObjectStore } from "./media/object-store.js";
 import { registerAccountRoutes } from "./routes-account.js";
 import { registerFeedbackRoutes } from "./routes-feedback.js";
 import { registerIngestStatusRoutes } from "./routes-ingest-status.js";
+import { registerReviewRoutes } from "./routes-review.js";
 import { registerOpsRoutes } from "./routes-ops.js";
 import { registerNamespaceRoutes } from "./routes-namespaces.js";
 import { registerMediaRoutes } from "./routes-media.js";
@@ -400,6 +401,8 @@ export async function buildApp({
   registerIngestStatusRoutes(app, db);
   // ROADMAP Horizonte 2: pasos que faltan hasta la primera captura.
   registerOnboardingRoutes(app, db);
+  // ROADMAP Horizonte 2: superficie de revisión semanal.
+  registerReviewRoutes(app, { db, analytics });
 
   app.get("/healthz", async () => {
     await db.query("SELECT 1");

@@ -38,6 +38,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
             <>
               <nav className="site-nav">
                 <a href="/">Timeline</a>
+                <a href="/review">Review</a>
                 <a href="/tasks">Tasks</a>
                 <a href="/projects">Projects</a>
                 <a href="/approvals">Approvals</a>
