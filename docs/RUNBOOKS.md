@@ -223,7 +223,35 @@ prefix shorter than the stemmed token (search v2 falls back automatically).
 ## Alpha triage loop (weekly)
 
 ```bash
-pnpm --filter @nova/api ops:report                    # usage, friction, feedback, warnings
+pnpm --filter @nova/api ops:report                    # usage, friction, feedback, cost_per_user, warnings
 pnpm --filter @nova/api ops:maintenance               # dry run; -- --apply after review
 psql "$DATABASE_URL" -c "UPDATE alpha_feedback SET status='triaged' WHERE id='<id>'"
 ```
+
+## Cost per user (Horizon 2)
+
+`ops:report` includes `cost_per_user`: an estimate of cloud USD per
+non-synthetic user over the same `--days` window (default 14; use 7 or 28
+when comparing a week to a month). It is an operator sketch, not an invoice
+and not a bill from any provider. Nothing new is stored, and the app's
+default behavior does not change.
+
+```bash
+pnpm --filter @nova/api ops:report -- --days=7
+pnpm --filter @nova/api ops:report -- --days=28 --include-synthetic
+# replace one assumption (USD). Unknown keys are rejected.
+pnpm --filter @nova/api ops:report -- --cost-prices='{"asr_per_call_usd":0.002}'
+```
+
+The block reads what the alpha already records:
+
+- **ASR** — `audit_log` rows with event `transcription`. One row is priced as one ~10s utterance ($0.001). Duration is not stored. `audio_bytes` is shown and not priced.
+- **LLM enrichment** — `enrichment_versions` with `provider = llm` ($0.010 per call, the midpoint of $0.005–$0.015). Token counts are not stored. `heuristic` is local and costs $0. Each re-run counts.
+- **Embeddings** — rows in `embeddings` whose model is not a known local id ($0.0005). `memory_item_embeddings` (Xenova) are omitted. An unknown model name is priced at the cloud rate; set `embedding_usd` to 0 if this deployment embeds locally under another name.
+- **Overhead** — `instant_capture` moments in the window ($0.001 queue/compute/db).
+- **Live** — the greater of saved `live_context` duration at $0.55 per 30 minutes (midpoint of $0.30–$0.80) and recorded `live.qa` calls at $0.010 each. The session rate already includes answers, so the two are not added. Duration is capped at 30 minutes per saved moment. Unsaved sessions have no duration; their Q&A still counts.
+- **Storage** — current `moment_media` bytes + thumb_bytes, prorated by `window_days / 30` at $0.40/GB-month (1 GB = 1e9 bytes). This is the footprint still stored, not bytes written during the window.
+
+Defaults are the sketch in [BUSINESS_MODEL.md](./BUSINESS_MODEL.md) §6. Where that section gives a range, the default is the midpoint, and `prices_are_assumptions` is true even after `--cost-prices`. The same synthetic accounts as `alpha_bar` are excluded unless `--include-synthetic`: `*@alpha.local`, `*@nova-validate.invalid`, and `dev@nova.local`.
+
+Read `total_usd`, then `per_user_usd` (`p50`, `p75`, `p95`, `max`). Users with a $0 estimate stay in the percentiles, so an idle alpha sits near 0 and a heavy user shows up in the tail. `top_users` lists ids and USD only — no email and no captured content. `components` is the sum behind the total. The assumptions are repeated in the JSON (`assumptions`) so the report stands alone.
