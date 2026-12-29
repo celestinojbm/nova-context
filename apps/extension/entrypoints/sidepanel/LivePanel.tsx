@@ -1,6 +1,6 @@
 import type { LiveAnswerRating } from "@nova/schema";
 import { useEffect, useRef, useState } from "react";
-import type { LiveSessionState } from "../../utils/live.js";
+import type { LiveSessionState, SurfaceLostReason } from "../../utils/live.js";
 import { LiveSession } from "../../utils/live.js";
 import { fetchProjects, postMoment, trackEvent, type ExtensionSettings } from "../../utils/api.js";
 
@@ -10,6 +10,12 @@ import { fetchProjects, postMoment, trackEvent, type ExtensionSettings } from ".
  * "save this" typed into the question box is recognized as a save command.
  */
 const SAVE_COMMAND = /^(save|capture) (this|that|it|this moment|the moment)\b/i;
+
+const SURFACE_LOST_MESSAGE: Record<SurfaceLostReason, string> = {
+  tab_closed: "Live session ended: its tab was closed. Buffer discarded.",
+  tab_moved: "Live session ended: its tab moved to another window. Buffer discarded.",
+  navigated: "Live session ended: its tab navigated to another page. Buffer discarded.",
+};
 
 export function LivePanel({
   settings,
@@ -26,19 +32,37 @@ export function LivePanel({
   const [projects, setProjects] = useState<Array<{ id: string; name: string }>>([]);
   const [projectId, setProjectId] = useState("");
   const [, forceTick] = useState(0);
+  const startedRef = useRef(false);
+
+  /** Only a session logged as started is logged as stopped: both land in the
+   * user-visible audit log. */
+  function trackStopped(reason: SurfaceLostReason | "unmount" | "user") {
+    if (startedRef.current) trackEvent(settings, "live_session_stopped", { reason });
+    startedRef.current = false;
+  }
 
   useEffect(() => {
     const session = new LiveSession();
     session.captureMode = settings.captureMode;
     sessionRef.current = session;
-    trackEvent(settings, "live_session_started", { mode: settings.captureMode });
     session.onUpdate = () => setState(session.state());
     session.onExpired = () => {
       onExit("Live session reached the 30-minute limit and was ended. Buffer discarded.");
     };
+    session.onSurfaceLost = (reason) => {
+      trackStopped(reason);
+      onExit(SURFACE_LOST_MESSAGE[reason]);
+    };
     void session
       .start()
-      .then(() => setState(session.state()))
+      .then((running) => {
+        if (!running) return; // ended while starting: whoever ended it told the user
+        // Only sessions that could observe their tab count as started
+        // (live_bar's save rate is per started session).
+        startedRef.current = true;
+        trackEvent(settings, "live_session_started", { mode: settings.captureMode });
+        setState(session.state());
+      })
       .catch((err) => onExit((err as Error).message));
     void fetchProjects(settings).then(setProjects);
 
@@ -46,7 +70,7 @@ export function LivePanel({
     return () => {
       clearInterval(ticker);
       // Panel unmount = session over. The buffer dies here, by design.
-      if (session.active) trackEvent(settings, "live_session_stopped", { reason: "unmount" });
+      if (session.active) trackStopped("unmount");
       session.stop();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -104,7 +128,7 @@ export function LivePanel({
   }
 
   function onStop() {
-    trackEvent(settings, "live_session_stopped", { reason: "user" });
+    trackStopped("user");
     session?.stop();
     onExit("Live session ended. The buffer was discarded — only saved moments remain.");
   }
@@ -117,7 +141,7 @@ export function LivePanel({
   return (
     <div className="live-panel">
       <div className="live-indicator">
-        <span className="live-dot" /> LIVE — observing this tab · {mins}:
+        <span className="live-dot" /> LIVE — observing the tab where it started · {mins}:
         {String(secs).padStart(2, "0")} left
       </div>
       <div className="meta">

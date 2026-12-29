@@ -35,8 +35,11 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
 
 ### 2. Clientes de captura: extensión de navegador y browser-shell
 - **Archivos:** `apps/extension/` (WXT: `entrypoints/background.ts`,
-  `entrypoints/sidepanel/*`, `utils/{api,capture,capture-shortcut,consent,live,voice}.ts`),
+  `entrypoints/sidepanel/*`, `utils/{api,capture,capture-shortcut,consent,live,toolbar,voice}.ts`),
   `apps/browser-shell/` (Electron spike: `src/{main,capture,api-client,settings}.ts`).
+- **Acceso a la pestaña:** solo `activeTab`, concedido al pulsar el icono de Nova o el atajo sobre esa pestaña.
+  El clic abre el panel desde `action.onClicked` (`utils/toolbar.ts`); `openPanelOnActionClick` va en
+  `false` porque en `true` Chrome no concede `activeTab` (crbug.com/40916430).
 - **Atajo de teclado (ROADMAP Horizonte 1, MVP_SCOPE §3.1):** `Alt+Shift+S` abre el panel y captura la
   pestaña visible hasta la tarjeta de confirmación; no se guarda nada sin **Save moment**. Remapeable en
   `chrome://extensions/shortcuts`; el panel muestra la tecla asignada. No pide permisos nuevos y exige
@@ -44,6 +47,7 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
   sesión Live en curso avisa y no los toca. `instant_capture_started` lleva `via: "shortcut" | "button"`.
   Código: `apps/extension/utils/capture-shortcut.ts`.
 - **Tests:** `apps/extension/utils/api.test.ts`, `apps/extension/utils/capture{,-shortcut}.test.ts`,
+  `apps/extension/utils/{toolbar,background}.test.ts`,
   `apps/browser-shell/test/api-client.test.ts`, `apps/browser-shell/test/capture.test.ts`,
   `services/api/test/integration/browser-shell.test.ts`.
 - **Verificar:** `pnpm --filter @nova/extension test` y `pnpm --filter @nova/extension build`
@@ -54,7 +58,12 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
   `packages/context-engine/src/live-buffer.ts`, `packages/model-router/src/live/anthropic.ts`,
   `packages/schema/src/live.ts`, `apps/extension/entrypoints/sidepanel/LivePanel.tsx`.
 - **Tests:** `packages/context-engine/src/live-buffer.test.ts`, `packages/model-router/src/live/live.test.ts`,
-  `services/api/test/integration/m3.test.ts`, `apps/extension/utils/live-rating.test.ts`.
+  `services/api/test/integration/m3.test.ts`, `apps/extension/utils/live-rating.test.ts`,
+  `apps/extension/utils/live-tab-scope.test.ts`.
+- **Alcance = la pestaña (CONTEXT_BUFFER §3.1 y §6):** `apps/extension/utils/live.ts` solo muestrea la
+  pestaña donde empezó la sesión; con otra en pantalla pausa los frames, y al cerrarla, moverla de
+  ventana o navegar a otro origen termina y descarta el buffer. La navegación dentro del mismo origen
+  continúa. Sin implementar: purga por bloqueo de pantalla e inactividad.
 - **Valorar una respuesta (👍/👎):** la API devuelve un `answer_id` con cada respuesta y el panel
   pregunta si coincidió con lo que había en pantalla. El voto se guarda en el propio evento
   `live_question_asked` (`props.rating`): uno por respuesta, el último gana, sin pregunta ni respuesta.
