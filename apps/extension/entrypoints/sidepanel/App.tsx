@@ -54,6 +54,11 @@ export function App() {
   const projectId = pending?.projectId ?? "";
   const edit = (change: (p: PendingCapture) => Partial<PendingCapture>) =>
     setPending((prev) => (prev ? { ...prev, ...change(prev) } : prev));
+  // The capture on screen now. An answer that comes back late (transcript,
+  // project suggestion) belongs to the capture it was asked for: if that one was
+  // cancelled or saved meanwhile, it must not land in the next.
+  const onScreen = useRef<CaptureDraft | null>(null);
+  onScreen.current = draft;
   const [projects, setProjects] = useState<Array<{ id: string; name: string }>>([]);
   const [suggestion, setSuggestion] = useState<ProjectSuggestion | null>(null);
   const [settings, setSettings] = useState<ExtensionSettings | null>(null);
@@ -167,6 +172,7 @@ export function App() {
       intent_text: text.trim() || null,
       url: currentDraft?.page.url ?? null,
     });
+    if (onScreen.current !== currentDraft) return;
     const top = suggestions[0] ?? null;
     setSuggestion(top);
     if (top) edit((p) => suggestProject(p, top.id));
@@ -190,6 +196,7 @@ export function App() {
     setTranscribing(true);
     try {
       const { transcript } = await transcribeAudio(settings, clip);
+      if (onScreen.current !== draft) return;
       // Transcript is editable text — append to whatever was already typed.
       // Read the current text, not the one from when the clip was sent: what
       // the user typed while it was being transcribed must stay.
@@ -410,7 +417,8 @@ export function App() {
             <button
               className="primary"
               onClick={() => void onSubmit()}
-              disabled={state === "submitting"}
+              // Saving now would store the note without what was just dictated.
+              disabled={state === "submitting" || transcribing}
             >
               {state === "submitting" ? "Saving…" : "Save moment"}
             </button>
