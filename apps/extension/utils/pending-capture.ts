@@ -14,6 +14,9 @@ export interface PendingCapture {
   draft: CaptureDraft;
   intent: string;
   projectId: string;
+  /** What dictation returned for this note, in order (may include ""). Kept so
+   * a reopened panel does not report a dictated note as typed. */
+  transcripts: string[];
   /** What the last attempt carried, if there was one. */
   sent?: { intent: string; projectId: string };
 }
@@ -23,6 +26,7 @@ export const newPending = (draft: CaptureDraft): PendingCapture => ({
   draft,
   intent: "",
   projectId: "",
+  transcripts: [],
 });
 
 /**
@@ -101,6 +105,9 @@ export function parsePending(value: unknown): PendingCapture | null {
     draft: v.draft,
     intent: typeof v.intent === "string" ? v.intent : "",
     projectId: typeof v.projectId === "string" ? v.projectId : "",
+    transcripts: Array.isArray(v.transcripts)
+      ? v.transcripts.filter((x): x is string => typeof x === "string")
+      : [],
     ...(v.sent ? { sent: v.sent } : {}),
   };
 }

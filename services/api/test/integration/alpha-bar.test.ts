@@ -28,8 +28,18 @@ describe.skipIf(!databaseUrl)("alpha bar (ROADMAP Horizon 2 metrics)", () => {
   let carolId: string;
   let synthId: string;
   let validateOrphanId: string;
+  let frankId: string;
   const stamp = Date.now();
   const SECRET_TEXT = `alpha bar secret page text ${stamp}`;
+  const FEEDBACK_TEXT = `alpha bar private feedback text ${stamp}`;
+
+  async function seedFeedback(userId: string, category: string, ageDays: number): Promise<void> {
+    await db.query(
+      `INSERT INTO alpha_feedback (user_id, category, message, created_at)
+       VALUES ($1, $2, $3, now() - make_interval(days => $4))`,
+      [userId, category, FEEDBACK_TEXT, ageDays],
+    );
+  }
 
   async function capture(
     user: TestUser,
@@ -57,6 +67,24 @@ describe.skipIf(!databaseUrl)("alpha bar (ROADMAP Horizon 2 metrics)", () => {
       [email, ageDays],
     );
     return rows[0]!.id;
+  }
+
+  async function seedKeptAction(
+    userId: string,
+    momentId: string,
+    spec: { status: string; approvedAfterSeconds: number | null; createdAfterSeconds?: number },
+  ): Promise<void> {
+    await db.query(
+      `INSERT INTO actions (user_id, moment_id, action_type, risk_tier, status, payload,
+                            approved_by, approved_at, created_at)
+       SELECT $1, m.id, 'notion_page', 1, $3::action_status, '{}',
+              CASE WHEN $4::int IS NULL THEN NULL ELSE $1::uuid END,
+              CASE WHEN $4::int IS NULL THEN NULL
+                   ELSE m.created_at + make_interval(secs => $4::int) END,
+              m.created_at + make_interval(secs => $5::int)
+       FROM context_moments m WHERE m.id = $2`,
+      [userId, momentId, spec.status, spec.approvedAfterSeconds, spec.createdAfterSeconds ?? 0],
+    );
   }
 
   async function seedMoment(userId: string, ageDays: number): Promise<string> {
@@ -177,17 +205,49 @@ describe.skipIf(!databaseUrl)("alpha bar (ROADMAP Horizon 2 metrics)", () => {
     // Post-deploy validation-gate account whose cleanup failed: no captures,
     // but old enough to be week-4 eligible. Must not dilute retention.
     validateOrphanId = await seedUser(`validate-${stamp}@nova-validate.invalid`, 35);
+
+    // Complaints ("users who complain when it breaks"):
+    //  - Alice, through the real API: two bug reports (one user, counted
+    //    once) and a feature wish (not a breakage);
+    for (const category of ["bug", "bug", "feature"]) {
+      const res = await alice.inject({
+        method: "POST",
+        url: "/v1/feedback",
+        payload: { category, message: FEEDBACK_TEXT },
+      });
+      expect(res.statusCode).toBe(201);
+    }
+    //  - Bob: a capture failure 3 days ago (he captured in the window);
+    await seedFeedback(bobId, "capture_failure", 3);
+    //  - Carol: a bug 4 days ago, but no capture in the window → counted,
+    //    and NOT among the active complainers;
+    await seedFeedback(carolId, "bug", 4);
+    //  - Frank: a privacy concern and a UX note (not breakages) plus a bug
+    //    from before the 14-day window → not counted;
+    frankId = await seedUser(`alpha-bar-frank-${stamp}@example.test`, 25);
+    await seedFeedback(frankId, "privacy", 1);
+    await seedFeedback(frankId, "ux", 1);
+    await seedFeedback(frankId, "bug", 20);
+    //  - the synthetic account: excluded unless asked for.
+    await seedFeedback(synthId, "bug", 1);
   });
 
   afterAll(async () => {
     await db?.query(`DELETE FROM users WHERE id = ANY($1::uuid[])`, [
-      [bobId, carolId, synthId, validateOrphanId].filter(Boolean),
+      [bobId, carolId, synthId, validateOrphanId, frankId].filter(Boolean),
     ]);
     await db?.end();
     await app?.close();
   });
 
-  const scope = (): string[] => [alice.userId, bobId, carolId, synthId, validateOrphanId];
+  const scope = (): string[] => [
+    alice.userId,
+    bobId,
+    carolId,
+    synthId,
+    validateOrphanId,
+    frankId,
+  ];
 
   it("counts window captures, active users and linking without the Inbox", async () => {
     const inputs = await collectAlphaBarInputs(db, { days: 14, userIds: scope() });
@@ -266,6 +326,15 @@ describe.skipIf(!databaseUrl)("alpha bar (ROADMAP Horizon 2 metrics)", () => {
     expect(inputs.week4_retained_users).toBe(1); // bob
   });
 
+  it("counts distinct users who reported a breakage in the window", async () => {
+    const inputs = await collectAlphaBarInputs(db, { days: 14, userIds: scope() });
+    // Alice (2 bugs → 1), Bob, Carol. Not Frank: privacy/ux are not
+    // breakages and his bug is 20 days old. Not the synthetic account.
+    expect(inputs.complaining_users).toBe(3);
+    // Carol complained but did not capture in the window.
+    expect(inputs.complaining_users_active).toBe(2);
+  });
+
   it("includes synthetic accounts only when asked", async () => {
     const withSynth = await collectAlphaBarInputs(db, {
       days: 14,
@@ -277,6 +346,9 @@ describe.skipIf(!databaseUrl)("alpha bar (ROADMAP Horizon 2 metrics)", () => {
     // The validation-gate orphan only shows up as an eligible, unretained user.
     expect(withSynth.week4_eligible_users).toBe(3);
     expect(withSynth.week4_retained_users).toBe(1);
+    // + the synthetic account's bug (it captured 1 day ago → active).
+    expect(withSynth.complaining_users).toBe(4);
+    expect(withSynth.complaining_users_active).toBe(3);
   });
 
   it("honors the reference time (`now`)", async () => {
@@ -290,6 +362,9 @@ describe.skipIf(!databaseUrl)("alpha bar (ROADMAP Horizon 2 metrics)", () => {
     });
     expect(inputs.window_captures).toBe(1);
     expect(inputs.active_users).toBe(1);
+    // Only Frank's 20-day-old bug is in that window; he never captured.
+    expect(inputs.complaining_users).toBe(1);
+    expect(inputs.complaining_users_active).toBe(0);
   });
 
   it("evaluates to a verdict and carries no captured content", async () => {
@@ -301,6 +376,9 @@ describe.skipIf(!databaseUrl)("alpha bar (ROADMAP Horizon 2 metrics)", () => {
     // 1 of 5 window captures is in a real project: 0.2 is not > 0.4.
     expect(bar.metrics.linked_share).toMatchObject({ value: 0.2, status: "fail", sample: 5 });
     expect(bar.metrics.capture_to_action_p75_seconds.status).toBe("insufficient_data");
+    // 3 complainers is short of 5; a head count, so a real fail.
+    expect(bar.metrics.complaining_users).toMatchObject({ value: 3, status: "fail", sample: 3 });
+    expect(bar.detail.complaining_users_active).toBe(2);
     expect(bar.intent_split.retrieval).toEqual({ source: "text_search", top_k: 10 });
     expect(bar.intent_split.with_intent.retrieval_rate).toBe(1);
     expect(bar.intent_split.without_intent.retrieval_rate).toBe(0.25);
@@ -313,6 +391,7 @@ describe.skipIf(!databaseUrl)("alpha bar (ROADMAP Horizon 2 metrics)", () => {
     const text = JSON.stringify(bar);
     expect(text).not.toContain(SECRET_TEXT);
     expect(text).not.toContain("pricing page");
+    expect(text).not.toContain(FEEDBACK_TEXT);
     expect(text).not.toContain(alice.userId);
   });
 
@@ -355,10 +434,147 @@ describe.skipIf(!databaseUrl)("alpha bar (ROADMAP Horizon 2 metrics)", () => {
       "active_users",
       "capture_to_action_p75_seconds",
       "captures_per_user_per_week",
+      "complaining_users",
       "linked_share",
       "week4_retention",
     ]);
+    expect(report.alpha_bar.kept_actions).toEqual(
+      expect.objectContaining({ target: "> 0.6", kill_below: 0.4 }),
+    );
     expect(JSON.stringify(report.alpha_bar)).not.toContain(SECRET_TEXT);
+    expect(JSON.stringify(report.alpha_bar)).not.toContain(FEEDBACK_TEXT);
+  });
+
+  it("scores kept actions on captures at least 7 days old, ignoring the report window", async () => {
+    // Alice's 20-day capture and Carol's 35-day one have no confirmed action.
+    // Both sit outside a 14-day window, which is the point: maturity, not `days`.
+    const cohort = await collectAlphaBarInputs(db, { days: 14, userIds: scope() });
+    expect(cohort.window_captures).toBe(5);
+    expect(cohort.kept_action_eligible_captures).toBe(2);
+    expect(cohort.kept_action_captures).toBe(0);
+    expect(cohort.kept_action_auto_only_captures).toBe(0);
+  });
+
+  it("keeps an action only when it was confirmed within 7 days and not rejected", async () => {
+    const eveId = await seedUser(`alpha-bar-kept-${stamp}@example.test`, 0);
+    const synthKeptId = await seedUser(`alpha-bar-kept-${stamp}@alpha.local`, 40);
+    const day = 24 * 3600;
+    try {
+      const kept = await seedMoment(eveId, 14);
+      const rejected = await seedMoment(eveId, 16);
+      const proposed = await seedMoment(eveId, 8);
+      const late = await seedMoment(eveId, 21);
+      const failed = await seedMoment(eveId, 13);
+      const mixed = await seedMoment(eveId, 15);
+      const young = await seedMoment(eveId, 4);
+      await seedMoment(eveId, 18); // no action: eligible, not kept
+      const boundary = await seedMoment(eveId, 7);
+      const onTheDot = await seedMoment(eveId, 19);
+      const justLate = await seedMoment(eveId, 22);
+      const synthMoment = await seedMoment(synthKeptId, 30);
+
+      // Tier-0 shape: done, no approved_at, created with the moment.
+      await seedKeptAction(eveId, kept, { status: "done", approvedAfterSeconds: null });
+      // Rejected even with an approval timestamp is not kept.
+      await seedKeptAction(eveId, rejected, { status: "rejected", approvedAfterSeconds: 3600 });
+      await seedKeptAction(eveId, proposed, { status: "proposed", approvedAfterSeconds: null });
+      await seedKeptAction(eveId, late, { status: "done", approvedAfterSeconds: 8 * day });
+      await seedKeptAction(eveId, failed, { status: "failed", approvedAfterSeconds: 2 * day });
+      await seedKeptAction(eveId, mixed, { status: "rejected", approvedAfterSeconds: null });
+      await seedKeptAction(eveId, mixed, { status: "queued", approvedAfterSeconds: day });
+      await seedKeptAction(eveId, young, { status: "done", approvedAfterSeconds: null });
+      await seedKeptAction(eveId, boundary, { status: "done", approvedAfterSeconds: null });
+      await seedKeptAction(eveId, onTheDot, { status: "queued", approvedAfterSeconds: 7 * day });
+      await seedKeptAction(eveId, justLate, {
+        status: "done",
+        approvedAfterSeconds: 7 * day + 1,
+      });
+      await seedKeptAction(synthKeptId, synthMoment, { status: "done", approvedAfterSeconds: null });
+
+      const ids = [eveId, synthKeptId];
+      const inputs = await collectAlphaBarInputs(db, { days: 14, userIds: ids });
+      // 4-day capture is not mature. Synthetic account is out. 5 of the 10 are kept:
+      // done-with-the-moment, failed-but-approved, queued beside a rejection,
+      // the day-7 capture, and the confirmation at exactly 7 days.
+      expect(inputs.kept_action_eligible_captures).toBe(10);
+      expect(inputs.kept_action_captures).toBe(5);
+      // Two of the five are Tier-0 shapes (done, no approved_at): the
+      // 14-day and the 7-day captures. The other three were approved.
+      expect(inputs.kept_action_auto_only_captures).toBe(2);
+
+      // A 1-day report window sees none of these captures, and the rate does not move.
+      const narrow = await collectAlphaBarInputs(db, { days: 1, userIds: ids });
+      expect(narrow.window_captures).toBe(0);
+      expect(narrow.kept_action_eligible_captures).toBe(10);
+      expect(narrow.kept_action_captures).toBe(5);
+
+      const withSynth = await collectAlphaBarInputs(db, {
+        days: 14,
+        userIds: ids,
+        includeSynthetic: true,
+      });
+      expect(withSynth.kept_action_eligible_captures).toBe(11);
+      expect(withSynth.kept_action_captures).toBe(6);
+      expect(withSynth.kept_action_auto_only_captures).toBe(3);
+
+      // Same clock as the seeds. Three days earlier, captures younger than 10
+      // days have not closed their 7-day window.
+      const { rows } = await db.query<{ now: Date }>(
+        `SELECT now() - interval '3 days' AS now`,
+      );
+      const shifted = await collectAlphaBarInputs(db, {
+        days: 14,
+        now: rows[0]!.now,
+        userIds: [eveId],
+      });
+      expect(shifted.kept_action_eligible_captures).toBe(8);
+      expect(shifted.kept_action_captures).toBe(4);
+      expect(shifted.kept_action_auto_only_captures).toBe(1);
+
+      const bar = await computeAlphaBar(db, { days: 14, userIds: [eveId] });
+      expect(bar.kept_actions).toMatchObject({
+        rate: 0.5,
+        status: "fail",
+        signal: "watch",
+        eligible_captures: 10,
+        kept_captures: 5,
+        auto_only_captures: 2,
+        user_confirmed_rate: 0.3,
+      });
+      // One active user fails the roadmap head count. The kept-action signal
+      // does not have to agree with that verdict.
+      expect(bar.verdict).toBe("not_met");
+      expect(bar.metrics.active_users.status).toBe("fail");
+      expect(JSON.stringify(bar)).not.toContain(SECRET_TEXT);
+    } finally {
+      await db.query(`DELETE FROM users WHERE id = ANY($1::uuid[])`, [[eveId, synthKeptId]]);
+    }
+  });
+
+  it("counts a capture as auto-only only when no qualifying action was user-approved", async () => {
+    const userId = await seedUser(`alpha-bar-auto-${stamp}@example.test`, 0);
+    const day = 24 * 3600;
+    try {
+      const autoOnly = await seedMoment(userId, 10);
+      const both = await seedMoment(userId, 11);
+      const approvedLate = await seedMoment(userId, 12);
+      // Tier-0 shape only.
+      await seedKeptAction(userId, autoOnly, { status: "done", approvedAfterSeconds: null });
+      // Tier-0 task plus a Tier-1 card the user approved on day 1.
+      await seedKeptAction(userId, both, { status: "done", approvedAfterSeconds: null });
+      await seedKeptAction(userId, both, { status: "queued", approvedAfterSeconds: day });
+      // Tier-0 task plus an approval on day 8: the approval does not qualify,
+      // so the capture is still kept only through the auto action.
+      await seedKeptAction(userId, approvedLate, { status: "done", approvedAfterSeconds: null });
+      await seedKeptAction(userId, approvedLate, { status: "queued", approvedAfterSeconds: 8 * day });
+
+      const inputs = await collectAlphaBarInputs(db, { days: 14, userIds: [userId] });
+      expect(inputs.kept_action_eligible_captures).toBe(3);
+      expect(inputs.kept_action_captures).toBe(3);
+      expect(inputs.kept_action_auto_only_captures).toBe(2);
+    } finally {
+      await db.query(`DELETE FROM users WHERE id = $1`, [userId]);
+    }
   });
 });
 

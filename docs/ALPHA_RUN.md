@@ -194,7 +194,12 @@ delete queue (`usage`, `warnings`), feedback categories
 (`feedback_by_category` + excerpts), top friction points (the `friction`
 block ordered by count), privacy/security incidents (privacy-category
 feedback escalates to a PRIVACY warning; security events live in the audit
-log by name). Recommended fixes = operator judgement recorded in the
+log by name), and `cost_per_user` (Horizon 2: estimated USD per user from
+recorded ASR calls, cloud enrichment, cloud embeddings, instant-capture
+overhead, saved live sessions, and current media bytes — unit prices are
+the §6 assumptions in BUSINESS_MODEL.md, overridable with `--cost-prices`;
+synthetic accounts excluded the same way as `alpha_bar`; ids only in
+`top_users`). Recommended fixes = operator judgement recorded in the
 decision log. Nothing in the report can contain captured content —
 verified by test.
 

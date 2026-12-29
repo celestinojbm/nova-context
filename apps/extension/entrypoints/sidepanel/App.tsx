@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { ProjectSuggestion } from "@nova/schema";
+import { buildIntentInput, type ProjectSuggestion } from "@nova/schema";
 import { CAPTURE_MODES, type CaptureMode } from "@nova/context-engine";
 import {
   disconnect,
@@ -201,7 +201,9 @@ export function App() {
       // Read the current text, not the one from when the clip was sent: what
       // the user typed while it was being transcribed must stay.
       const join = (typed: string) => [typed.trim(), transcript].filter(Boolean).join(" ");
-      edit((p) => ({ intent: join(p.intent) }));
+      // The transcript is kept with the capture: only its length and the edit
+      // distance to the submitted text leave the panel (intent-input.ts).
+      edit((p) => ({ intent: join(p.intent), transcripts: [...p.transcripts, transcript] }));
       void refreshSuggestion(join(intent), draft);
     } catch (err) {
       setError(
@@ -230,7 +232,15 @@ export function App() {
       // Kept before it is sent: if the panel closes now, the retry carries the
       // same key and Nova stores one capture, not two.
       await keepPending(sending);
-      const body = toCreateMomentRequest(sending.draft, sending.intent, sending.projectId || null);
+      const body = toCreateMomentRequest(
+        sending.draft,
+        sending.intent,
+        sending.projectId || null,
+        // Nothing to report for a capture with neither voice nor instruction.
+        sending.transcripts.length || sending.intent.trim()
+          ? buildIntentInput(sending.transcripts, sending.intent)
+          : undefined,
+      );
       const created = await postMoment(settings, body, sending.key);
       const parts = [`Saved moment ${created.id.slice(0, 8)}…`];
       if (created.task) parts.push(`Task created: “${created.task.title}”`);

@@ -8,6 +8,8 @@ app = "nova-context-web" # change to your app name
   PORT = "3000"
 # Secrets: NOVA_API_URL (the deployed API URL). Sessions ride an HttpOnly
 # cookie set by the web app itself; no shared token exists anymore (M5).
+# Optional: NOVA_PUBLIC_API_URL (public API origin; the "Get started" checklist
+# shows it so new users can point the extension at this deployment).
 
 [http_service]
   internal_port = 3000

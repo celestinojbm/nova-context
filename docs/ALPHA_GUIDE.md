@@ -18,33 +18,50 @@ AND explicitly trigger a capture.
 
 ## 3. Install and pair the extension
 
+Until your first capture, the web app's home page is a **Get started**
+checklist that walks you through this section and the next one. It shows the
+pairing code right there and ticks each step by itself, a few seconds after
+you do it — you do not need to reload.
+
 1. Get the extension zip from the operator (or build:
    `pnpm --filter @nova/extension zip`), unzip it.
 2. Chrome → `chrome://extensions` → Developer mode → **Load unpacked** →
    select the unzipped folder.
-3. Web app → **Settings → Browser extension** → generate a pairing code.
-4. Extension side panel → set the API URL (from the operator) → paste the
-   code. The extension gets its own revocable session — it never sees your
-   password. You can revoke it any time in Settings → Sessions.
+3. Web app → home page checklist (or **Settings → Browser extension**) →
+   generate a pairing code.
+4. Extension side panel → set the API URL → paste the code. The checklist
+   shows the API URL if the operator configured it; otherwise the operator
+   gives it to you. The extension gets its own revocable session — it never
+   sees your password. You can revoke it any time in Settings → Sessions.
 
 ## 4. First capture test
 
-1. Open any normal webpage. Extension panel → type an instruction like
-   "remember this for the alpha test" → **Capture**.
+1. Open any normal webpage and **click the Nova icon in the toolbar while you
+   are on it** (pin it first). That click opens the panel and gives Nova
+   access to that tab only. Click it again on each new tab or site you want
+   to capture; browser-internal pages can't be captured.
+2. Extension panel → **Capture this page** → type an instruction like
+   "remember this for the alpha test" → **Save moment**.
    Or press **Alt+Shift+S** on the page: the panel opens with the capture
-   ready to confirm. Nothing is saved until you press **Save moment**. Change
-   the key at `chrome://extensions/shortcuts`.
-2. The result shows what happened, including what redaction did.
-3. Web app timeline → the moment appears, with a thumbnail if a screenshot
+   ready to confirm, no icon click needed. Nothing is saved until you press
+   **Save moment**. Change the key at `chrome://extensions/shortcuts`.
+3. The result shows what happened, including what redaction did.
+4. Web app timeline → the moment appears, with a thumbnail if a screenshot
    was stored. Search for a word from the page — it should come back.
 
 ## 5. Live context test (optional, config-dependent)
 
-Extension panel → **Live** → start a session. A visible indicator shows
-while it runs; frames stay in a rolling in-memory buffer on your machine.
+Click the Nova icon on the tab you want to watch, then **Start live
+session**. A visible indicator shows while it runs; frames stay in a rolling
+in-memory buffer on your machine. The session observes that tab only: it
+pauses while you are on another tab, and ends (discarding the buffer) if you
+close the tab, move it to another window, or navigate it to another site.
 Ask a question about what's on screen (works only if the operator enabled
-live Q&A). **Save moment** persists the current context; ending the session
-destroys the buffer — only explicitly saved moments survive.
+live Q&A). **Save this moment** persists the current context; ending the
+session destroys the buffer — only explicitly saved moments survive.
+
+To ask by voice, hold **Hold to ask**, speak and release: the question is sent
+right away. Saying “save this” saves the moment.
 
 ## 6. Connect Notion (optional)
 

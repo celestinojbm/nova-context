@@ -42,10 +42,12 @@ import { storeFromEnv, type ObjectStore } from "./media/object-store.js";
 import { registerAccountRoutes } from "./routes-account.js";
 import { registerFeedbackRoutes } from "./routes-feedback.js";
 import { registerIngestStatusRoutes } from "./routes-ingest-status.js";
+import { registerReviewRoutes } from "./routes-review.js";
 import { registerOpsRoutes } from "./routes-ops.js";
 import { registerNamespaceRoutes } from "./routes-namespaces.js";
 import { registerMediaRoutes } from "./routes-media.js";
 import { registerMomentOpenRoutes } from "./routes-moment-opens.js";
+import { registerOnboardingRoutes } from "./routes-onboarding.js";
 import { TesseractOcrEngine } from "./ocr.js";
 import { HttpNotionApiClient, type NotionApiClient } from "./integrations/notion-api.js";
 import { HttpNotionOAuthClient, type NotionOAuthClient } from "./integrations/notion-oauth.js";
@@ -397,6 +399,10 @@ export async function buildApp({
     itemLock: { enabled: env.NOVA_MEMORY_ITEM_LOCK === "on", timeoutMs: env.NOVA_MEMORY_ITEM_LOCK_TIMEOUT_MS },
   });
   registerIngestStatusRoutes(app, db);
+  // ROADMAP Horizonte 2: pasos que faltan hasta la primera captura.
+  registerOnboardingRoutes(app, db);
+  // ROADMAP Horizonte 2: superficie de revisión semanal.
+  registerReviewRoutes(app, { db, analytics });
 
   app.get("/healthz", async () => {
     await db.query("SELECT 1");
@@ -491,6 +497,9 @@ export async function buildApp({
     // intent parsing, suggestions, storage, enrichment, and audit all see
     // only the redacted form. Screenshots (data: URLs) pass through; visual
     // redaction is a documented v0 gap.
+    // ASR-quality instrumentation compares against what the user submitted,
+    // so measure it before redaction rewrites the text.
+    const intentFinalChars = body.intent_text?.trim().length ?? 0;
     let redactionTally: Map<RedactionType, number> | null = null;
     if (redactionOn) {
       redactionTally = new Map();
@@ -607,6 +616,8 @@ export async function buildApp({
         req.log.error({ err }, "media pipeline store failed");
       }
     }
+
+    void analytics.trackIntentInput(userId, moment.id, body.intent_input, intentFinalChars);
 
     // Enqueue async enrichment. A queue failure must never fail the capture:
     // downgrade the moment to 'skipped' and move on.

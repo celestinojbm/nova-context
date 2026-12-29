@@ -13,6 +13,9 @@ const passing: AlphaBarInputs = {
   capture_to_action_p75_seconds: 21.34,
   week4_eligible_users: 10,
   week4_retained_users: 6,
+  kept_action_eligible_captures: 10,
+  kept_action_captures: 7, // 0.7 > 0.6
+  kept_action_auto_only_captures: 2, // 5 of 10 kept through a user approval
   captures_with_intent: 120,
   captures_with_intent_actioned: 60,
   captures_with_intent_linked: 72,
@@ -25,6 +28,8 @@ const passing: AlphaBarInputs = {
   captures_without_intent_retrieved: 4,
   captures_without_intent_opened: 8,
   captures_without_intent_search_opened: 2,
+  complaining_users: 6,
+  complaining_users_active: 5,
 };
 
 describe("evaluateAlphaBar", () => {
@@ -36,7 +41,25 @@ describe("evaluateAlphaBar", () => {
     expect(bar.metrics.linked_share).toMatchObject({ value: 0.5, status: "pass" });
     expect(bar.metrics.capture_to_action_p75_seconds).toMatchObject({ value: 21.3, status: "pass" });
     expect(bar.metrics.week4_retention).toMatchObject({ value: 0.6, status: "pass" });
+    expect(bar.metrics.complaining_users).toEqual({
+      value: 6,
+      target: ">= 5",
+      status: "pass",
+      sample: 6,
+    });
     expect(bar.detail.linked_share_incl_inbox).toBe(0.75);
+    expect(bar.detail.complaining_users_active).toBe(5);
+    expect(bar.kept_actions).toMatchObject({
+      rate: 0.7,
+      target: "> 0.6",
+      kill_below: 0.4,
+      status: "pass",
+      signal: "pass",
+      eligible_captures: 10,
+      kept_captures: 7,
+      auto_only_captures: 2,
+      user_confirmed_rate: 0.5,
+    });
   });
 
   it("uses the roadmap's strict inequalities at the exact thresholds", () => {
@@ -46,13 +69,15 @@ describe("evaluateAlphaBar", () => {
       linked_captures: 60, // exactly 0.4 → not "> 40%"
       capture_to_action_p75_seconds: 30, // not "< 30s"
       week4_retained_users: 5, // exactly 0.5 → not "> 50%"
+      complaining_users: 5, // ">= 5": inclusive, like active users
     });
     expect(bar.metrics.captures_per_user_per_week.status).toBe("fail");
     expect(bar.metrics.linked_share.status).toBe("fail");
     expect(bar.metrics.capture_to_action_p75_seconds.status).toBe("fail");
     expect(bar.metrics.week4_retention.status).toBe("fail");
-    // 25 active users is ">= 25": the one inclusive target.
+    // The two head counts are inclusive: 25 active users, 5 complainers.
     expect(bar.metrics.active_users.status).toBe("pass");
+    expect(bar.metrics.complaining_users.status).toBe("pass");
     expect(bar.verdict).toBe("not_met");
   });
 
@@ -81,6 +106,9 @@ describe("evaluateAlphaBar", () => {
       capture_to_action_p75_seconds: null,
       week4_eligible_users: 0,
       week4_retained_users: 0,
+      kept_action_eligible_captures: 0,
+      kept_action_captures: 0,
+      kept_action_auto_only_captures: 0,
       captures_with_intent: 0,
       captures_with_intent_actioned: 0,
       captures_with_intent_linked: 0,
@@ -93,8 +121,12 @@ describe("evaluateAlphaBar", () => {
       captures_without_intent_retrieved: 0,
       captures_without_intent_opened: 0,
       captures_without_intent_search_opened: 0,
+      complaining_users: 0,
+      complaining_users_active: 0,
     });
     expect(bar.metrics.active_users).toMatchObject({ value: 0, status: "fail" });
+    // Nobody complaining is an answer too, not missing data.
+    expect(bar.metrics.complaining_users).toMatchObject({ value: 0, status: "fail" });
     for (const key of [
       "captures_per_user_per_week",
       "linked_share",
@@ -104,6 +136,12 @@ describe("evaluateAlphaBar", () => {
       expect(bar.metrics[key]).toMatchObject({ value: null, status: "insufficient_data" });
     }
     expect(bar.verdict).toBe("not_met");
+    expect(bar.kept_actions).toMatchObject({
+      rate: null,
+      status: "insufficient_data",
+      signal: "insufficient_data",
+      user_confirmed_rate: null,
+    });
     expect(bar.intent_split.with_intent.action_rate).toBeNull();
     expect(bar.intent_split.with_intent.retrieval_rate).toBeNull();
     expect(bar.intent_split.with_intent.open_rate).toBeNull();
@@ -133,6 +171,21 @@ describe("evaluateAlphaBar", () => {
     expect(bar.intent_split.opens).toEqual({ source: "web_detail_view" });
   });
 
+  it("fails the whole bar on too few complainers, even if usage clears every other bar", () => {
+    const bar = evaluateAlphaBar({ ...passing, complaining_users: 4, complaining_users_active: 4 });
+    expect(bar.metrics.complaining_users).toMatchObject({ value: 4, status: "fail", sample: 4 });
+    for (const key of [
+      "active_users",
+      "captures_per_user_per_week",
+      "linked_share",
+      "capture_to_action_p75_seconds",
+      "week4_retention",
+    ] as const) {
+      expect(bar.metrics[key].status).toBe("pass");
+    }
+    expect(bar.verdict).toBe("not_met");
+  });
+
   it("normalizes captures/user/week by the window length", () => {
     const bar = evaluateAlphaBar({ ...passing, window_days: 7, window_captures: 100 });
     expect(bar.metrics.captures_per_user_per_week.value).toBe(4); // 100 / 25 / 1
@@ -158,5 +211,93 @@ describe("evaluateAlphaBar", () => {
     expect(bar.verdict).toBe("met");
     // The displayed value is still rounded.
     expect(bar.metrics.capture_to_action_p75_seconds.value).toBe(30);
+  });
+
+  it("scores kept actions against the thesis bar and the kill line, without moving the verdict", () => {
+    const above = evaluateAlphaBar(passing);
+    expect(above.verdict).toBe("met");
+    expect(above.kept_actions.signal).toBe("pass");
+
+    // Exactly 0.6 is not "> 0.6", and not "< 0.4" → watch, verdict untouched.
+    const onTarget = evaluateAlphaBar({
+      ...passing,
+      kept_action_captures: 6,
+    });
+    expect(onTarget.kept_actions).toMatchObject({ rate: 0.6, status: "fail", signal: "watch" });
+    expect(onTarget.verdict).toBe("met");
+
+    // Exactly 0.4 is the kill line's floor (kill is strictly below).
+    const onKill = evaluateAlphaBar({
+      ...passing,
+      kept_action_eligible_captures: 10,
+      kept_action_captures: 4,
+    });
+    expect(onKill.kept_actions).toMatchObject({ rate: 0.4, status: "fail", signal: "watch" });
+    expect(onKill.verdict).toBe("met");
+
+    const killed = evaluateAlphaBar({
+      ...passing,
+      kept_action_captures: 3, // 0.3
+    });
+    expect(killed.kept_actions).toMatchObject({ rate: 0.3, status: "fail", signal: "kill" });
+    expect(killed.verdict).toBe("met");
+
+    // A hair over 0.6 passes on the raw rate; display rounding is separate.
+    const hair = evaluateAlphaBar({
+      ...passing,
+      kept_action_eligible_captures: 1000,
+      kept_action_captures: 601,
+    });
+    expect(hair.kept_actions.status).toBe("pass");
+    expect(hair.kept_actions.signal).toBe("pass");
+
+    const justUnderKill = evaluateAlphaBar({
+      ...passing,
+      kept_action_eligible_captures: 1000,
+      kept_action_captures: 399,
+    });
+    expect(justUnderKill.kept_actions.signal).toBe("kill");
+    expect(justUnderKill.verdict).toBe("met");
+
+    // Below the sample floor: no signal, and the roadmap verdict still stands.
+    const tiny = evaluateAlphaBar({
+      ...passing,
+      kept_action_eligible_captures: ALPHA_BAR_MIN_SAMPLE - 1,
+      kept_action_captures: 0,
+    });
+    expect(tiny.kept_actions).toMatchObject({
+      rate: 0,
+      status: "insufficient_data",
+      signal: "insufficient_data",
+      eligible_captures: 4,
+    });
+    expect(tiny.verdict).toBe("met");
+  });
+
+  it("separates Tier-0 auto-kept captures from user-confirmed ones without moving the signal", () => {
+    // Every kept capture is a Tier-0 task Nova inserted as 'done' at capture
+    // time: the rate clears the thesis bar with zero user confirmations.
+    const allAuto = evaluateAlphaBar({
+      ...passing,
+      kept_action_eligible_captures: 10,
+      kept_action_captures: 8,
+      kept_action_auto_only_captures: 8,
+    });
+    expect(allAuto.kept_actions).toMatchObject({
+      rate: 0.8,
+      status: "pass",
+      signal: "pass",
+      auto_only_captures: 8,
+      user_confirmed_rate: 0,
+    });
+
+    const noneAuto = evaluateAlphaBar({
+      ...passing,
+      kept_action_eligible_captures: 10,
+      kept_action_captures: 8,
+      kept_action_auto_only_captures: 0,
+    });
+    expect(noneAuto.kept_actions.user_confirmed_rate).toBe(0.8);
+    expect(noneAuto.kept_actions.signal).toBe("pass");
   });
 });

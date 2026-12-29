@@ -14,7 +14,8 @@
     "NOVA_LIVE_QA",
     "NOVA_LIVE_MODEL",
     "NOVA_ANALYTICS",
-    "NOVA_API_URL"
+    "NOVA_API_URL",
+    "NOVA_PUBLIC_API_URL"
   ],
   "tasks": {
     "build": {

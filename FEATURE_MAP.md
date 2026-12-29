@@ -35,8 +35,11 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
 
 ### 2. Clientes de captura: extensión de navegador y browser-shell
 - **Archivos:** `apps/extension/` (WXT: `entrypoints/background.ts`,
-  `entrypoints/sidepanel/*`, `utils/{api,capture,capture-shortcut,consent,live,voice}.ts`),
+  `entrypoints/sidepanel/*`, `utils/{api,capture,capture-shortcut,consent,live,toolbar,voice}.ts`),
   `apps/browser-shell/` (Electron spike: `src/{main,capture,api-client,settings}.ts`).
+- **Acceso a la pestaña:** solo `activeTab`, concedido al pulsar el icono de Nova o el atajo sobre esa pestaña.
+  El clic abre el panel desde `action.onClicked` (`utils/toolbar.ts`); `openPanelOnActionClick` va en
+  `false` porque en `true` Chrome no concede `activeTab` (crbug.com/40916430).
 - **Atajo de teclado (ROADMAP Horizonte 1, MVP_SCOPE §3.1):** `Alt+Shift+S` abre el panel y captura la
   pestaña visible hasta la tarjeta de confirmación; no se guarda nada sin **Save moment**. Remapeable en
   `chrome://extensions/shortcuts`; el panel muestra la tecla asignada. No pide permisos nuevos y exige
@@ -44,6 +47,7 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
   sesión Live en curso avisa y no los toca. `instant_capture_started` lleva `via: "shortcut" | "button"`.
   Código: `apps/extension/utils/capture-shortcut.ts`.
 - **Tests:** `apps/extension/utils/api.test.ts`, `apps/extension/utils/capture{,-shortcut}.test.ts`,
+  `apps/extension/utils/{toolbar,background}.test.ts`,
   `apps/browser-shell/test/api-client.test.ts`, `apps/browser-shell/test/capture.test.ts`,
   `services/api/test/integration/browser-shell.test.ts`.
 - **Verificar:** `pnpm --filter @nova/extension test` y `pnpm --filter @nova/extension build`
@@ -54,11 +58,22 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
   `packages/context-engine/src/live-buffer.ts`, `packages/model-router/src/live/anthropic.ts`,
   `packages/schema/src/live.ts`, `apps/extension/entrypoints/sidepanel/LivePanel.tsx`.
 - **Tests:** `packages/context-engine/src/live-buffer.test.ts`, `packages/model-router/src/live/live.test.ts`,
-  `services/api/test/integration/m3.test.ts`, `apps/extension/utils/live-rating.test.ts`.
+  `services/api/test/integration/m3.test.ts`, `apps/extension/utils/live-rating.test.ts`,
+  `apps/extension/utils/live-tab-scope.test.ts`.
+- **Alcance = la pestaña (CONTEXT_BUFFER §3.1 y §6):** `apps/extension/utils/live.ts` solo muestrea la
+  pestaña donde empezó la sesión; con otra en pantalla pausa los frames, y al cerrarla, moverla de
+  ventana o navegar a otro origen termina y descarta el buffer. La navegación dentro del mismo origen
+  continúa. Sin implementar: purga por bloqueo de pantalla e inactividad.
 - **Valorar una respuesta (👍/👎):** la API devuelve un `answer_id` con cada respuesta y el panel
   pregunta si coincidió con lo que había en pantalla. El voto se guarda en el propio evento
   `live_question_asked` (`props.rating`): uno por respuesta, el último gana, sin pregunta ni respuesta.
   Con `NOVA_ANALYTICS=off`, `answer_id` es `null` y el panel no ofrece votar.
+- **Preguntar por voz (MVP_SCOPE §3.11):** se mantiene pulsado **Hold to ask** (ratón, táctil, espacio o
+  Enter), se transcribe con `/v1/transcriptions` y se pregunta al soltar; "save this" dicho en voz alta guarda
+  el momento. Si ya había texto escrito, otra petición en curso o la pregunta supera el límite de la API, la
+  transcripción queda en el cuadro para revisarla. El micrófono solo está abierto mientras se pulsa (máximo
+  60 s) y se cierra con la sesión. La espera de la transcripción **no** entra en `live_answer_latency`.
+  Código: `apps/extension/utils/live-talk.ts`. Tests: `apps/extension/utils/live-talk.test.ts`.
 - **Verificar:** `pnpm --filter @nova/context-engine test` y `pnpm --filter @nova/model-router test`.
 
 ### 4. Intención, transcripción y enriquecimiento (model router)
@@ -199,15 +214,30 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
   ajenas en ambos casos. Sale en el export y se borra con la captura y con la cuenta. Código:
   `services/api/src/routes-moment-opens.ts`, `Analytics.trackOpen`. Test:
   `services/api/test/integration/moment-opens.test.ts`.
+- **Calidad del ASR (riesgo de ROADMAP Horizonte 2):** la extensión envía en cada captura
+  `intent_input` (`packages/schema/src/intent-input.ts`): clips de voz, caracteres que dio el ASR
+  y distancia de Levenshtein entre ese texto y la instrucción enviada. Solo números, nunca texto.
+  El servidor mide la longitud final **antes** de la redacción, descarta informes incoherentes
+  sin fallar la captura y lo guarda en `moment_intent_inputs` (migración 0021); respeta
+  `NOVA_ANALYTICS=off`, sale en el export y se borra con la captura y con la cuenta. `ops:report`
+  publica `asr_quality` (fallos y transcripciones vacías, cuota de voz, p50/p75 de corrección,
+  descartadas). Sin umbral: el roadmap no lo da. Código: `services/api/src/ops/asr-quality.ts`.
+  Tests: `packages/schema/src/intent-input.test.ts`, `services/api/src/ops/asr-quality.test.ts`,
+  `services/api/test/integration/asr-quality.test.ts`.
 - **Archivos:** `services/api/src/routes-feedback.ts`, `routes-m4.ts` (`/v1/events`, `/v1/audit`),
   `services/api/src/analytics.ts`, `packages/schema/src/feedback.ts`, web `apps/web/app/audit/`.
 - **Tests:** `services/api/test/integration/{alpha-feedback,alpha-ops,alpha-blockers,m4}.test.ts`.
 - **Verificar:** `pnpm test:integration` (suites `alpha-*`).
-- **Alpha bar — Tesis 1 (ROADMAP Horizonte 2):** `ops:report` incluye `alpha_bar` con las cinco métricas
-  numéricas del roadmap y su estado (`pass` / `fail` / `insufficient_data`, este último con menos de
+- **Alpha bar — Tesis 1 (ROADMAP Horizonte 2):** `ops:report` incluye `alpha_bar` con las seis métricas
+  del roadmap y su estado (`pass` / `fail` / `insufficient_data`, este último con menos de
   5 de muestra): usuarios activos (≥25), capturas/usuario/semana (>3), capturas vinculadas a un
   proyecto **distinto del Inbox** (>40 %), p75 captura→acción confirmada (<30 s, medido en servidor:
-  no incluye el tiempo del cliente antes de llegar a la API) y retención en semana 4 (>50 %).
+  no incluye el tiempo del cliente antes de llegar a la API), retención en semana 4 (>50 %) y
+  usuarios que se quejan cuando se rompe (≥5, `complaining_users`): usuarios distintos que enviaron
+  feedback de rotura (`BREAKAGE_FEEDBACK_CATEGORIES`: `bug`, `capture_failure`, `search_failure`,
+  `live_failure`, `notion_failure`; no `feature`, `ux` ni `privacy`) en la ventana. Es un proxy:
+  sube con el compromiso y también con los bugs. El detalle `complaining_users_active` dice cuántos
+  de ellos capturaron en la ventana (queja sin uso = abandono, no apego).
   Añade la prueba de falsación de la teoría (`intent_split`): para capturas con y sin intención
   hablada, tasa de acción, de vínculo (sin Inbox) y de recuperación (alguna búsqueda con texto la
   devolvió en el top 10, `RETRIEVAL_TOP_K`; ver `moment_retrievals` arriba), de apertura
@@ -240,6 +270,29 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
 - **Emoji cortado en el cuerpo JSON:** un surrogate suelto (la extensión corta el texto a longitud fija) se
   repara a U+FFFD en vez de dar un 500 y perder la captura (`services/api/src/well-formed-json.ts`).
   Tests: `well-formed-json.test.ts`, `lone-surrogate-body.test.ts`.
+- **Onboarding (ROADMAP Horizonte 2, "primera captura en menos de 5 minutos"):** `ops:report`
+  incluye `onboarding`, aparte del `alpha_bar` (es un entregable, no una métrica del alpha bar,
+  y no cambia su veredicto). Mide en servidor los segundos de `users.created_at` a la primera
+  captura (incluye instalar la extensión, emparejar y dar consentimiento); la primera captura sale
+  de `context_moments` o del `audit_log` `capture` del servidor, así que borrar ese momento después
+  no la reescribe. Cohorte: altas de la
+  ventana con al menos 300 s de antigüedad; quien no ha capturado cuenta como "más lento que
+  todos", así que el p75 sale `null` y falla si cae en alguien que nunca capturó. Objetivo: p75
+  < 300 s; `insufficient_data` con menos de 5 altas. Detalle: capturaron, nunca capturaron,
+  dentro del objetivo y p50. Mismas exclusiones sintéticas que el alpha bar. Código:
+  `services/api/src/ops/onboarding.ts`. Tests: `services/api/src/ops/onboarding.test.ts`,
+  `services/api/test/integration/onboarding.test.ts`.
+- **Acciones conservadas (tesis 1, MVP_SCOPE §1 y línea de muerte §9):** `alpha_bar.kept_actions`
+  es la fracción de capturas con al menos 7 días de antigüedad que produjeron una acción
+  confirmada dentro de esos 7 días y no rechazada. Objetivo `> 0.6` (`pass`); por debajo de
+  `0.4` la señal es `kill`; en medio, `watch`. Con menos de 5 capturas maduras,
+  `insufficient_data`. No depende de la ventana `--days` y **no entra en `verdict`** (ese
+  sigue siendo las seis barras del ROADMAP). No hay API para borrar una tarea: una tarea
+  Tier-0 que el usuario deja de mirar cuenta como conservada; borrar la captura la saca de
+  la cohorte. Como Nova inserta la tarea Tier-0 en `done` al capturar, esas capturas cuentan
+  como conservadas desde el segundo cero: `auto_only_captures` las cuenta y
+  `user_confirmed_rate` es la tasa con solo acciones que el usuario aprobó (`approved_at`).
+  Leer las dos antes de decidir sobre la línea de muerte. Solo cuentas y ratios.
 
 ### 14. Operación: health, readiness, estado, preflight, smoke, mantenimiento, heartbeat
 - **Archivos:** `services/api/src/app.ts` (`/healthz`, `/readyz`), `routes-ops.ts` (`/v1/ops/status`),
@@ -276,6 +329,39 @@ build, typecheck, unit, migrate e integration, y deja el reporte en
   `project-write.test.ts`, `packages/schema/src/enrichment-versions.test.ts` y
   `services/api/test/integration/enrichment-history.test.ts`. El resto, `pnpm build`/`pnpm typecheck`.
 - **Verificar:** `pnpm --filter @nova/web dev` → abrir `http://localhost:3000`.
+- **Primeros pasos (ROADMAP Horizonte 2, «first capture in under 5 minutes»):** hasta la primera
+  captura, el timeline vacío es un checklist de tres pasos (`apps/web/app/components/GetStarted.tsx`):
+  cuenta creada, extensión conectada y primera captura. Enseña el código de emparejamiento ahí mismo
+  (el de Settings) y se actualiza solo cada 5 s y al volver a la pestaña (`AutoRefresh.tsx`; para a
+  los 20 min y con la pestaña oculta). El estado sale de `GET /v1/onboarding`
+  (`services/api/src/{routes-onboarding,onboarding-status}.ts`, contrato en
+  `packages/schema/src/onboarding.ts`): solo estados y fechas, sin escribir eventos ni auditoría.
+  «Extensión conectada» es una sesión de extensión viva ahora (revocada o caducada antes de capturar
+  = pendiente otra vez); «primera captura» es haber capturado alguna vez, también en Modo Vivo y
+  aunque luego se borre (lo recuerda el evento `capture` de la auditoría), así que el checklist no
+  vuelve. Con `NOVA_PUBLIC_API_URL` en la web, el paso de emparejar enseña la URL de la API que
+  hay que poner en la extensión; sin ella no enseña ninguna. Una API sin la ruta deja el mensaje
+  de timeline vacío de siempre. No mide el tiempo: eso es `ops:report`.
+  Tests: `packages/schema/src/onboarding.test.ts`, `services/api/src/onboarding-status.test.ts`,
+  `services/api/test/integration/onboarding-status.test.ts`. El checklist no tiene tests propios de UI.
+
+### 18. Revisión semanal (ROADMAP Horizonte 2: "weekly-review surface")
+- **Qué:** `GET /v1/review/weekly` y la página web `/review`. Mitiga el riesgo "capturan pero
+  nunca vuelven". Ventana móvil de 7 días (no semana de calendario). Devuelve recuentos de la
+  semana (vinculadas = proyecto distinto de Inbox, como el alpha bar), reparto por proyecto,
+  `needs_project` (sin proyecto o en Inbox, se vinculan desde la página), `resurface` (capturas
+  de las 4 semanas previas que ninguna búsqueda con texto devolvió en el top 10,
+  `RETRIEVAL_TOP_K`), tareas abiertas y aprobaciones pendientes. Registra `weekly_review_opened`
+  solo con recuentos. Con `NOVA_ANALYTICS=off` no hay `moment_retrievals`: `resurface_available`
+  va a `false` y `resurface` vacío, en vez de dar todo por olvidado.
+- **Neutral con la falsación (THEORY §6):** `resurface` ordena por recencia, sin priorizar
+  capturas con intención, y la web no enlaza a una búsqueda (registraría recuperaciones que
+  provoca la propia página).
+- **Archivos:** `services/api/src/{routes-review.ts,review/weekly.ts}`,
+  `packages/schema/src/weekly-review.ts`, `apps/web/app/review/page.tsx`.
+- **Tests:** `packages/schema/src/weekly-review.test.ts`,
+  `services/api/test/integration/weekly-review.test.ts`. La página no tiene tests propios.
+- **Verificar:** `pnpm --filter @nova/api exec vitest run --dir test weekly-review`.
 
 ## Mantener este mapa
 

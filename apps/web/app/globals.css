@@ -128,6 +128,82 @@ main {
   padding: 60px 0;
   opacity: 0.7;
 }
+.get-started {
+  padding: 8px 0 32px;
+}
+.get-started h2 {
+  margin: 0 0 4px;
+}
+.onboarding-steps {
+  list-style: none;
+  padding: 0;
+  margin: 20px 0 0;
+}
+.onboarding-step {
+  display: flex;
+  gap: 14px;
+  padding: 14px 16px;
+  border: 1px solid #8883;
+  border-radius: 10px;
+  margin-bottom: 12px;
+}
+.onboarding-step.current {
+  border-color: #4f46e5;
+}
+.onboarding-step.pending {
+  opacity: 0.6;
+}
+.onboarding-marker {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: 1px solid #8886;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 600;
+}
+.onboarding-step.done .onboarding-marker {
+  border-color: #16a34a;
+  color: #16a34a;
+}
+.onboarding-step.current .onboarding-marker {
+  border-color: #4f46e5;
+  background: #4f46e5;
+  color: #fff;
+}
+.onboarding-body {
+  min-width: 0;
+  flex: 1;
+}
+.onboarding-title {
+  font-weight: 600;
+  margin: 2px 0 0;
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: baseline;
+}
+.onboarding-state {
+  font-size: 12px;
+  font-weight: 400;
+  opacity: 0.7;
+  white-space: nowrap;
+}
+.onboarding-substeps {
+  margin: 10px 0 12px;
+  padding-left: 20px;
+  font-size: 14px;
+}
+.onboarding-substeps li {
+  margin-bottom: 6px;
+}
+.onboarding-api-url {
+  overflow-wrap: anywhere;
+  user-select: all;
+}
 .pager {
   display: flex;
   justify-content: space-between;

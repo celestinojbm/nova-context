@@ -3,9 +3,10 @@ import { claimPairingCode, type ExtensionSettings } from "../../utils/api.js";
 
 /**
  * Connect screen (M5): pair this extension with a Nova account. The user
- * signs in on the web app, generates a one-time code under Settings →
- * Browser extension, and types it here. The extension receives and stores
- * only its own revocable session token — never a password.
+ * signs in on the web app, generates a one-time code (on the "Get started"
+ * checklist of a new account, or under Settings → Browser extension), and
+ * types it here. The extension receives and stores only its own revocable
+ * session token — never a password.
  */
 export function Connect({
   settings,
@@ -43,10 +44,11 @@ export function Connect({
   return (
     <div>
       <p className="meta">
-        Connect Nova to your account. Open the Nova web app, go to{" "}
-        <strong>Settings → Browser extension</strong>, generate a pairing
-        code, and enter it below. Codes work once and expire after 10
-        minutes.
+        Connect Nova to your account. Open the Nova web app and generate a
+        pairing code: on the <strong>Get started</strong> checklist if this
+        is your first time, or under{" "}
+        <strong>Settings → Browser extension</strong>. Then enter it below.
+        Codes work once and expire after 10 minutes.
       </p>
       {notice && <div className="error">{notice}</div>}
       <label htmlFor="pairing-code">Pairing code</label>

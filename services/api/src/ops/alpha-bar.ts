@@ -1,4 +1,5 @@
 import type pg from "pg";
+import type { FeedbackCategory } from "@nova/schema";
 
 /**
  * Horizon-2 alpha bar (docs/ROADMAP.md, "Success metrics (the alpha bar)"),
@@ -33,6 +34,22 @@ import type pg from "pg";
  *     invoke-to-confirmed figure.
  *   - Week-4 retention: users who signed up ≥28 days before `now`, retained
  *     if they captured in days [21, 28) after signup. Independent of `days`.
+ *   - Kept-action rate (MVP_SCOPE thesis 1 and the §9 kill line): of captures
+ *     at least KEPT_ACTION_MATURITY_DAYS (7) old — independent of `days`, same
+ *     idea as week-4 retention — the share that produced an action the user
+ *     confirmed within those 7 days and did not reject. Confirmation is the
+ *     same predicate as capture-to-action (approved_at, or status
+ *     approved/executing/done for Tier-0). "Within 7 days" is
+ *     coalesce(approved_at, created_at) <= moment.created_at + 7 days, so a
+ *     card left proposed, or confirmed on day 8, is ignored. Rejected is
+ *     never kept. There is no task-delete API: a Tier-0 task the user merely
+ *     stops looking at still counts as kept, and deleting the capture removes
+ *     it from the cohort entirely. Tier-0 tasks are inserted 'done' at
+ *     capture time, so a capture with a task intent is "kept" from second
+ *     zero; `auto_only_captures` counts those and `user_confirmed_rate`
+ *     keeps only actions the user approved, so the auto share is visible.
+ *     Reported beside the roadmap metrics; it does NOT enter `verdict`
+ *     (that stays the five ROADMAP bars).
  *   - Intent split (theory falsification test, THEORY §6): window captures
  *     with vs. without an intent utterance, and for each arm the share that
  *     was project-linked (Inbox excluded, as above), led to a confirmed
@@ -45,6 +62,16 @@ import type pg from "pg";
  *     use, the signal the theory is about. Opens count up to `now`. Searches
  *     before 0020 and opens before 0022 was deployed are not there, and the
  *     extension has no detail view, so web opens are the only opens.
+ *   - Complaining users ("at least 5 users who complain when it breaks"):
+ *     distinct population users who filed alpha feedback in a BREAKAGE
+ *     category (BREAKAGE_FEEDBACK_CATEGORIES) within the window. Wishes
+ *     (`feature`, `ux`) and `privacy` concerns are not "it broke". One user
+ *     filing ten reports counts once. It is a proxy: it counts people who
+ *     reported a break through the in-product form, not people who were
+ *     annoyed and said so elsewhere, and it rises with bugs as well as with
+ *     engagement — read it next to the other metrics, never alone. The
+ *     detail also says how many of them captured in the window: a complaint
+ *     from someone who stopped capturing reads as churn, not attachment.
  */
 
 export const ALPHA_BAR_TARGETS = {
@@ -53,7 +80,26 @@ export const ALPHA_BAR_TARGETS = {
   linked_share: 0.4, // strictly greater than
   capture_to_action_p75_seconds: 30, // strictly less than
   week4_retention: 0.5, // strictly greater than
+  complaining_users: 5, // at least
 } as const;
+
+/** Feedback categories that mean "something broke" (see header comment). */
+export const BREAKAGE_FEEDBACK_CATEGORIES = [
+  "bug",
+  "capture_failure",
+  "search_failure",
+  "live_failure",
+  "notion_failure",
+] as const satisfies readonly FeedbackCategory[];
+
+/** A capture is scored only once this many days have passed (MVP_SCOPE §1, §9). */
+export const KEPT_ACTION_MATURITY_DAYS = 7;
+
+/** Thesis-1 success bar: share of matured captures that produced a kept action. */
+export const KEPT_ACTION_TARGET = 0.6; // strictly greater than
+
+/** §9 kill/pivot line. Strictly below this is `kill`; the band up to the target is `watch`. */
+export const KEPT_ACTION_KILL_BELOW = 0.4;
 
 /** Below this sample size a ratio/percentile is reported as insufficient. */
 export const ALPHA_BAR_MIN_SAMPLE = 5;
@@ -74,6 +120,16 @@ export interface AlphaBarInputs {
   capture_to_action_p75_seconds: number | null;
   week4_eligible_users: number;
   week4_retained_users: number;
+  /** Captures old enough for the 7-day kept-action observation to have closed. */
+  kept_action_eligible_captures: number;
+  /** Eligible captures with a confirmed, unrejected action inside the 7 days. */
+  kept_action_captures: number;
+  /**
+   * Subset of `kept_action_captures` whose only qualifying action is a Tier-0
+   * auto action (no approved_at). Nova inserts those as 'done' at capture
+   * time, so they are "kept" without the user ever acting on them.
+   */
+  kept_action_auto_only_captures: number;
   captures_with_intent: number;
   captures_with_intent_actioned: number;
   captures_with_intent_linked: number;
@@ -86,9 +142,43 @@ export interface AlphaBarInputs {
   captures_without_intent_retrieved: number;
   captures_without_intent_opened: number;
   captures_without_intent_search_opened: number;
+  complaining_users: number;
+  /** Of `complaining_users`, those with ≥1 capture in the window. */
+  complaining_users_active: number;
 }
 
 export type AlphaBarStatus = "pass" | "fail" | "insufficient_data";
+
+/**
+ * Kept-action signal against BOTH lines in MVP_SCOPE, not only the success bar:
+ * `pass` above the thesis target, `kill` under the §9 line, `watch` between them.
+ */
+export type KeptActionSignal = "pass" | "watch" | "kill" | "insufficient_data";
+
+export interface KeptActions {
+  rate: number | null;
+  /** Success bar, same shape as the other targets (`> 0.6`). */
+  target: string;
+  /** Kill/pivot line from MVP_SCOPE §9. Strictly below this is `kill`. */
+  kill_below: number;
+  /** Judged only against `target`. Does not feed `verdict`. */
+  status: AlphaBarStatus;
+  signal: KeptActionSignal;
+  eligible_captures: number;
+  kept_captures: number;
+  /**
+   * Kept captures whose only qualifying action is a Tier-0 auto action
+   * (status 'done' with no approved_at, inserted at capture time). The user
+   * never touched them, so they inflate `rate` without being a user signal.
+   */
+  auto_only_captures: number;
+  /**
+   * Share of eligible captures kept through an action the user explicitly
+   * confirmed (approved_at set). Informational: `status` and `signal` judge
+   * `rate`, but a `rate` held up by auto actions shows here as a gap.
+   */
+  user_confirmed_rate: number | null;
+}
 
 export interface AlphaBarMetric {
   value: number | null;
@@ -117,6 +207,7 @@ export interface AlphaBar {
     linked_share: AlphaBarMetric;
     capture_to_action_p75_seconds: AlphaBarMetric;
     week4_retention: AlphaBarMetric;
+    complaining_users: AlphaBarMetric;
   };
   detail: {
     window_captures: number;
@@ -124,7 +215,13 @@ export interface AlphaBar {
     capture_to_action_p50_seconds: number | null;
     week4_eligible_users: number;
     week4_retained_users: number;
+    complaining_users_active: number;
   };
+  /**
+   * Thesis-1 kept-action rate (MVP_SCOPE §1 and the §9 kill line).
+   * Sibling of `metrics`, not one of them: `verdict` stays the six ROADMAP bars.
+   */
+  kept_actions: KeptActions;
   intent_split: {
     with_intent: IntentSplitArm;
     without_intent: IntentSplitArm;
@@ -163,6 +260,35 @@ function metric(
 }
 
 const rawRatio = (num: number, den: number): number | null => (den > 0 ? num / den : null);
+
+function evaluateKeptActions(eligible: number, kept: number, autoOnly: number): KeptActions {
+  const raw = rawRatio(kept, eligible);
+  const judged = metric(
+    raw,
+    eligible,
+    `> ${KEPT_ACTION_TARGET}`,
+    (v) => v > KEPT_ACTION_TARGET,
+  );
+  const signal: KeptActionSignal =
+    judged.status === "insufficient_data" || raw === null
+      ? "insufficient_data"
+      : raw > KEPT_ACTION_TARGET
+        ? "pass"
+        : raw < KEPT_ACTION_KILL_BELOW
+          ? "kill"
+          : "watch";
+  return {
+    rate: judged.value,
+    target: judged.target,
+    kill_below: KEPT_ACTION_KILL_BELOW,
+    status: judged.status,
+    signal,
+    eligible_captures: eligible,
+    kept_captures: kept,
+    auto_only_captures: autoOnly,
+    user_confirmed_rate: ratio(kept - autoOnly, eligible),
+  };
+}
 
 /** Pure: raw inputs → metrics with targets and statuses. */
 export function evaluateAlphaBar(inputs: AlphaBarInputs): AlphaBar {
@@ -208,6 +334,14 @@ export function evaluateAlphaBar(inputs: AlphaBarInputs): AlphaBar {
       `> ${t.week4_retention}`,
       (v) => v > t.week4_retention,
     ),
+    // A head count like active_users: zero complainers is a real answer.
+    complaining_users: metric(
+      inputs.complaining_users,
+      inputs.complaining_users,
+      `>= ${t.complaining_users}`,
+      (v) => v >= t.complaining_users,
+      { places: 0, minSample: 0 },
+    ),
   };
 
   const statuses = Object.values(metrics).map((m) => m.status);
@@ -230,7 +364,13 @@ export function evaluateAlphaBar(inputs: AlphaBarInputs): AlphaBar {
           : round(inputs.capture_to_action_p50_seconds, 1),
       week4_eligible_users: inputs.week4_eligible_users,
       week4_retained_users: inputs.week4_retained_users,
+      complaining_users_active: inputs.complaining_users_active,
     },
+    kept_actions: evaluateKeptActions(
+      inputs.kept_action_eligible_captures,
+      inputs.kept_action_captures,
+      inputs.kept_action_auto_only_captures,
+    ),
     intent_split: {
       with_intent: {
         captures: inputs.captures_with_intent,
@@ -407,9 +547,55 @@ export async function collectAlphaBarInputs(
     params.slice(0, 4),
   );
 
+  // Feedback filed in the window, in a breakage category, by the population.
+  const complaints = await db.query<{ users: string; active: string }>(
+    `${base},
+    complainers AS (
+      SELECT DISTINCT f.user_id FROM alpha_feedback f JOIN pop ON pop.id = f.user_id, ref
+      WHERE f.category = ANY($5::text[])
+        AND f.created_at > ref.now - make_interval(days => $2::int)
+        AND f.created_at <= ref.now
+    )
+    SELECT count(*) AS users,
+      count(*) FILTER (WHERE EXISTS (SELECT 1 FROM win WHERE win.user_id = complainers.user_id))
+        AS active
+    FROM complainers`,
+    [...params.slice(0, 4), BREAKAGE_FEEDBACK_CATEGORIES],
+  );
+
   const c = captures.rows[0]!;
   const l = latency.rows[0]!;
+  // Matured captures only. Same population as the rest of the bar, but not
+  // the `days` window: each capture is scored once, when its 7 days close.
+  // `user_kept` narrows `kept` to actions the user explicitly confirmed
+  // (approved_at set): a Tier-0 task is inserted 'done' at capture time, so
+  // it would be "kept" with no user act at all.
+  const keptActions = await db.query<{ eligible: string; kept: string; user_kept: string }>(
+    `${base},
+    mature AS (
+      SELECT m.id, m.created_at FROM context_moments m
+      JOIN pop ON pop.id = m.user_id, ref
+      WHERE m.created_at <= ref.now - make_interval(days => $5::int)
+    ),
+    q AS (
+      SELECT a.moment_id, a.approved_at FROM actions a
+      JOIN mature ON mature.id = a.moment_id
+      WHERE a.status IS DISTINCT FROM 'rejected'
+        AND ${CONFIRMED}
+        AND coalesce(a.approved_at, a.created_at)
+            <= mature.created_at + make_interval(days => $5::int)
+    )
+    SELECT count(*) AS eligible,
+      count(*) FILTER (WHERE EXISTS (SELECT 1 FROM q WHERE q.moment_id = mature.id)) AS kept,
+      count(*) FILTER (WHERE EXISTS (
+        SELECT 1 FROM q WHERE q.moment_id = mature.id AND q.approved_at IS NOT NULL
+      )) AS user_kept
+    FROM mature`,
+    [...params.slice(0, 4), KEPT_ACTION_MATURITY_DAYS],
+  );
+
   const r = retention.rows[0]!;
+  const k = keptActions.rows[0]!;
   const num = (v: number | string | null): number | null => (v === null ? null : Number(v));
   return {
     window_days: days,
@@ -422,6 +608,9 @@ export async function collectAlphaBarInputs(
     capture_to_action_p75_seconds: num(l.p75),
     week4_eligible_users: Number(r.eligible),
     week4_retained_users: Number(r.retained),
+    kept_action_eligible_captures: Number(k.eligible),
+    kept_action_captures: Number(k.kept),
+    kept_action_auto_only_captures: Number(k.kept) - Number(k.user_kept),
     captures_with_intent: Number(c.with_intent),
     captures_with_intent_actioned: Number(c.with_intent_actioned),
     captures_with_intent_linked: Number(c.with_intent_linked),
@@ -434,6 +623,8 @@ export async function collectAlphaBarInputs(
     captures_without_intent_retrieved: Number(c.without_intent_retrieved),
     captures_without_intent_opened: Number(c.without_intent_opened),
     captures_without_intent_search_opened: Number(c.without_intent_search_opened),
+    complaining_users: Number(complaints.rows[0]!.users),
+    complaining_users_active: Number(complaints.rows[0]!.active),
   };
 }
 
