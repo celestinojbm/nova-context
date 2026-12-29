@@ -410,7 +410,8 @@ export function registerNamespaceRoutes(
 
   async function patchMemory(req: FastifyRequest, reply: FastifyReply, rest: string) {
     const c = caller(req);
-    const m = /^(.*)\/memory\/([0-9a-f-]{36})$/.exec(rest)!;
+    // `s`: a slug with a line break must match too (and then 404), or exec is null.
+    const m = /^(.*)\/memory\/([0-9a-f-]{36})$/s.exec(rest)!;
     const slug = slugFromRest(m[1]!);
     const itemId = m[2]!;
     // The route regex only checks the alphabet and the length; Postgres rejects

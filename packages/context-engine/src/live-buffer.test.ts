@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { LIVE_LIMITS, liveAnswerRequestSchema } from "@nova/schema";
 import { LiveBuffer } from "./live-buffer.js";
 
 const T0 = 1_000_000;
@@ -68,6 +69,19 @@ describe("LiveBuffer", () => {
     buf.addText("three", T0 + 4);
     expect(buf.size().texts).toBe(2);
     expect(buf.recentTextSnippets()).toEqual(["two", "three"]);
+  });
+
+  it("hands out snippets the API accepts, and keeps the full text for a save", () => {
+    const buf = new LiveBuffer(T0);
+    const max = LIVE_LIMITS.maxTextSnippetChars;
+    // The extension samples up to 50 000 characters of page text; here the cut
+    // falls in the middle of an emoji.
+    const page = `${"a".repeat(max - 1)}😀${"b".repeat(30_000)}`;
+    buf.addText(page, T0 + 1);
+    expect(buf.recentTextSnippets()).toEqual(["a".repeat(max - 1)]);
+    const request = { question: "q", context: { text_snippets: buf.recentTextSnippets() } };
+    expect(liveAnswerRequestSchema.safeParse(request).success).toBe(true);
+    expect(buf.saveSegment(T0 + 2).textSnippets).toEqual([page]);
   });
 
   it("caps Q&A history", () => {

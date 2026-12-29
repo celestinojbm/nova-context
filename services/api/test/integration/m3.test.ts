@@ -444,6 +444,21 @@ describe.skipIf(!databaseUrl)("M3: redaction, live Q&A, save-from-live, export/d
   });
 
   describe("export and delete", () => {
+    it("rejects dates Postgres cannot hold with a 400, not a 500", async () => {
+      const app = await makeApp({});
+      try {
+        const status = async (qs: string) =>
+          (await inject({ method: "GET", url: `/v1/export?${qs}` })).statusCode;
+        for (const bad of ["0000-01-01T00:00:00Z", "-000001-01-01T00:00:00Z", "%2B010000-01-01T00:00:00Z"]) {
+          expect(await status(`from=${bad}`), bad).toBe(400);
+          expect(await status(`to=${bad}`), bad).toBe(400);
+        }
+        expect(await status("from=0001-01-01&to=9999-12-31")).toBe(200);
+      } finally {
+        await app.close();
+      }
+    });
+
     it("exports moments with tasks and actions as JSON", async () => {
       const app = await makeApp({});
       try {

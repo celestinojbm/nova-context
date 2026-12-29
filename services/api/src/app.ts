@@ -30,6 +30,7 @@ import { z } from "zod";
 import type { Env } from "./env.js";
 import { Analytics } from "./analytics.js";
 import { createActionQueue, createEnrichmentQueue, type EnrichmentJob } from "./queue.js";
+import { wellFormedJson } from "./well-formed-json.js";
 import { registerAuth, requireAuth } from "./auth/plugin.js";
 import { createRateLimiter } from "./auth/rate-limit.js";
 import { extractPayloadImages, redactPayloadImages } from "./image-redaction.js";
@@ -316,6 +317,12 @@ export async function buildApp({
   // M5: every /v1 route runs behind the session middleware (fail closed);
   // the auth routes themselves carry the small public allowlist.
   registerAuth(app, db);
+  // Postgres jsonb rejects half a surrogate pair (a 500). Clients that cut text
+  // at a fixed length send one whenever the cut falls inside an emoji: repair
+  // it instead of losing the capture.
+  app.addHook("preValidation", async (req) => {
+    req.body = wellFormedJson(req.body);
+  });
   // Postgres text cannot hold U+0000, so a NUL (%00) in a query string that
   // reaches a statement is a driver error (500). No parameter can legitimately
   // carry one: reject it for every route. Runs after auth, so an
