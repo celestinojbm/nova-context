@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { redactDeep, redactText } from "./redaction.js";
+import { redactDeep, redactText, redactUrl, type RedactionType } from "./redaction.js";
 
 describe("redactText", () => {
   it.each([
@@ -67,5 +67,39 @@ describe("redactDeep", () => {
     const dataUrl = "data:image/jpeg;base64,QUJDMTIzNDU2Nzg5";
     const out = redactDeep({ screenshot_data_url: dataUrl });
     expect(out.screenshot_data_url).toBe(dataUrl);
+  });
+});
+
+describe("redactUrl", () => {
+  it.each([
+    ["https://a.com/reset?token=abc", "https://a.com/reset?token=REDACTED"],
+    ["https://a.com/cb?code=4%2F0Ab&state=x1&lang=es", "https://a.com/cb?code=REDACTED&state=REDACTED&lang=es"],
+    ["https://a.com/#access_token=abc&token_type=bearer", "https://a.com/#access_token=REDACTED&token_type=bearer"],
+    ["https://s3.aws.com/f.pdf?X-Amz-Signature=ff&X-Amz-Date=20260101T0000Z", "https://s3.aws.com/f.pdf?X-Amz-Signature=REDACTED&X-Amz-Date=20260101T0000Z"],
+    ["https://b.blob.core.windows.net/f?sv=2024&sig=a%2Bb%3D", "https://b.blob.core.windows.net/f?sv=2024&sig=REDACTED"],
+    ["https://ana:secret@a.com/x", "https://a.com/x"],
+    ["https://a.com/u?mail=ana%40example.com&p=2", "https://a.com/u?mail=REDACTED&p=2"],
+    ["https://a.com/users/ana@example.com/edit", "https://a.com/users/REDACTED/edit"],
+    ["https://a.com/v/eyJhbGciOiJIUzI1NiIsInR5cCI6.eyJzdWIiOiIxMjM0NTY3ODkw.SflKxwRJSMeKKF2QT4", "https://a.com/v/REDACTED"],
+    ["https://a.com/?apiKey=1&API-KEY=2&password=3&sessionId=4", "https://a.com/?apiKey=REDACTED&API-KEY=REDACTED&password=REDACTED&sessionId=REDACTED"],
+  ])("%s", (url, clean) => {
+    expect(redactUrl(url)).toBe(clean);
+    expect(() => new URL(redactUrl(url))).not.toThrow();
+  });
+
+  it.each([
+    "https://example.com/A%20b/?q=caf%C3%A9&page=2#Sección",
+    "https://a.com/search?q=token+ring&zipcode=28001&keyword=x&author=ana&design=1",
+    "https://a.com?empty=&token=",
+    "https://github.com/a/b/commit/1f7366f0c0ffee1f7366f0c0ffee1f7366f0c0ff",
+    "http://localhost:3000/x",
+  ])("leaves %s exactly as it was", (url) => expect(redactUrl(url)).toBe(url));
+
+  it("counts what it hid, and survives an address it cannot read", () => {
+    const tally = new Map<RedactionType, number>();
+    redactUrl("https://a.com/?token=1&mail=ana@example.com", tally);
+    expect(Object.fromEntries(tally)).toEqual({ api_key: 1, email: 1 });
+    expect(redactUrl("not a url ana@example.com")).toBe("not a url [REDACTED:email]");
+    expect(redactUrl("https://a.com/%E0%A4%A?token=1")).toBe("https://a.com/%E0%A4%A?token=REDACTED");
   });
 });

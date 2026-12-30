@@ -33,6 +33,25 @@ describe("LiveBuffer", () => {
     expect(buf.size().texts).toBe(0);
   });
 
+  it("keeps the text of a page that has not changed: it is still what is on screen", () => {
+    const buf = new LiveBuffer(T0, { bufferWindowMs: 10_000 });
+    buf.addText("a long article", T0);
+    for (let t = 1_000; t <= 30_000; t += 1_000) {
+      if (t % 5_000 === 0) buf.addText("a long article", T0 + t);
+      buf.addFrame(frame(10), T0 + t);
+      expect(buf.recentTextSnippets()).toEqual(["a long article"]);
+    }
+  });
+
+  it("forgets what was captured before a stricter privacy setting", () => {
+    const buf = new LiveBuffer(T0);
+    buf.addFrame(frame(10), T0);
+    buf.addText("text", T0);
+    buf.dropFrames();
+    expect(buf.size()).toMatchObject({ frames: 0, texts: 1 });
+    expect(buf.recentFrames()).toEqual([]);
+  });
+
   it("caps frame count with drop-oldest", () => {
     const buf = new LiveBuffer(T0, { maxFrames: 3, bufferWindowMs: 1e9 });
     for (let i = 0; i < 6; i++) buf.addFrame(frame(10 + i), T0 + i);
