@@ -11,8 +11,6 @@ import {
   SessionExpiredError,
   suggestProjectsPreview,
   trackEvent,
-  transcribeAudio,
-  TranscriptionUnavailable,
   type ExtensionSettings,
 } from "../../utils/api.js";
 import { acceptConsent, hasValidConsent, resetConsent } from "../../utils/consent.js";
@@ -45,7 +43,8 @@ import {
 import { LivePanel } from "./LivePanel.js";
 import { UnsavedMoments } from "./UnsavedMoments.js";
 import type { UnsavedMoment } from "../../utils/unsaved-moment.js";
-import { PushToTalkRecorder } from "../../utils/voice.js";
+import type { LiveTalkPhase } from "../../utils/live-talk.js";
+import { DictateNote } from "./DictateNote.js";
 
 // M1 side-panel state machine (docs/BUILD_PLAN.md §6):
 // idle → capturing → confirm-card ↔ listening → (submit) → idle.
@@ -75,11 +74,9 @@ export function App() {
   const [settings, setSettings] = useState<ExtensionSettings | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
-  const [listening, setListening] = useState(false);
-  const [transcribing, setTranscribing] = useState(false);
+  const [talkPhase, setTalkPhase] = useState<LiveTalkPhase>("idle");
   const [consented, setConsented] = useState<boolean | null>(null);
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
-  const recorderRef = useRef(new PushToTalkRecorder());
   const [shortcutRequest, setShortcutRequest] = useState<CaptureRequest | null>(null);
   const [shortcutNotice, setShortcutNotice] = useState<string | null>(null);
   // null = not known yet; "" = no key assigned.
@@ -120,11 +117,7 @@ export function App() {
       }
     };
     chrome.storage.onChanged.addListener(onStorage);
-    const recorder = recorderRef.current;
-    return () => {
-      chrome.storage.onChanged.removeListener(onStorage);
-      recorder.release();
-    };
+    return () => chrome.storage.onChanged.removeListener(onStorage);
   }, []);
 
   const account = settings?.deviceToken ? `${settings.apiUrl} ${settings.deviceToken}` : null;
@@ -228,42 +221,13 @@ export function App() {
     if (top) edit((p) => suggestProject(p, top.id));
   }
 
-  async function onTalkStart() {
-    setError(null);
-    try {
-      await recorderRef.current.start();
-      setListening(true);
-    } catch {
-      setError("Microphone unavailable or permission denied — type instead.");
-    }
-  }
-
-  async function onTalkStop() {
-    if (!listening || !settings) return;
-    setListening(false);
-    const clip = await recorderRef.current.stop();
-    if (!clip) return;
-    setTranscribing(true);
-    try {
-      const { transcript } = await transcribeAudio(settings, clip);
-      if (onScreen.current !== draft) return;
-      // Transcript is editable text — append to whatever was already typed.
-      // Read the current text, not the one from when the clip was sent: what
-      // the user typed while it was being transcribed must stay.
-      const join = (typed: string) => [typed.trim(), transcript].filter(Boolean).join(" ");
-      // The transcript is kept with the capture: only its length and the edit
-      // distance to the submitted text leave the panel (intent-input.ts).
-      edit((p) => ({ intent: join(p.intent), transcripts: [...p.transcripts, transcript] }));
-      void refreshSuggestion(join(intent), draft);
-    } catch (err) {
-      setError(
-        err instanceof TranscriptionUnavailable
-          ? err.message
-          : (err as Error).message,
-      );
-    } finally {
-      setTranscribing(false);
-    }
+  function onTranscript(transcript: string) {
+    // Transcript is editable text: it goes after whatever is typed by now. It is
+    // kept with the capture; only its length and the edit distance to the
+    // submitted text leave the panel (intent-input.ts).
+    const join = (typed: string) => [typed.trim(), transcript].filter(Boolean).join(" ");
+    edit((p) => ({ intent: join(p.intent), transcripts: [...p.transcripts, transcript] }));
+    void refreshSuggestion(join(intent), draft);
   }
 
   function discardPending() {
@@ -311,8 +275,6 @@ export function App() {
   }
 
   function onCancel() {
-    recorderRef.current.release();
-    setListening(false);
     discardPending();
     setState("idle");
   }
@@ -392,7 +354,7 @@ export function App() {
           >
             ● Start live session
           </button>
-          {success && <div className="success">{success}</div>}
+          {success && <div className="success" role="status">{success}</div>}
         </>
       )}
 
@@ -418,12 +380,12 @@ export function App() {
         />
       )}
 
-      {state === "live" && success && <div className="success">{success}</div>}
+      {state === "live" && success && <div className="success" role="status">{success}</div>}
 
-      {state === "capturing" && <div>Capturing the visible tab…</div>}
+      {state === "capturing" && <div role="status">Capturing the visible tab…</div>}
 
-      {(state === "confirm" || state === "submitting") && draft && (
-        <>
+      {(state === "confirm" || state === "submitting") && draft && settings && (
+        <div className="card">
           {draft.screenshotDataUrl ? (
             <img className="thumb" src={draft.screenshotDataUrl} alt="Captured tab" />
           ) : (
@@ -436,21 +398,13 @@ export function App() {
           </div>
 
           <label htmlFor="intent">Why does this matter? (speak or type)</label>
-          <div className="row">
-            <button
-              className={listening ? "talking" : ""}
-              onMouseDown={() => void onTalkStart()}
-              onMouseUp={() => void onTalkStop()}
-              onMouseLeave={() => listening && void onTalkStop()}
-              onTouchStart={() => void onTalkStart()}
-              onTouchEnd={() => void onTalkStop()}
-              disabled={state === "submitting" || transcribing}
-              title="Hold to talk"
-            >
-              {listening ? "● Listening… release to stop" : "🎤 Hold to talk"}
-            </button>
-            {transcribing && <span className="meta">Transcribing…</span>}
-          </div>
+          <DictateNote
+            settings={settings}
+            disabled={state === "submitting"}
+            onPhase={setTalkPhase}
+            onTranscript={onTranscript}
+            onProblem={setError}
+          />
           <div className="disclosure">
             Voice is transcribed by a cloud service (OpenAI Whisper). Audio is
             not stored. Typing works just as well.
@@ -493,7 +447,7 @@ export function App() {
               className="primary"
               onClick={() => void onSubmit()}
               // Saving now would store the note without what was just dictated.
-              disabled={state === "submitting" || transcribing}
+              disabled={state === "submitting" || talkPhase !== "idle"}
             >
               {state === "submitting" ? "Saving…" : "Save moment"}
             </button>
@@ -501,11 +455,11 @@ export function App() {
               Cancel
             </button>
           </div>
-        </>
+        </div>
       )}
 
-      {shortcutNotice && <div className="disclosure">{shortcutNotice}</div>}
-      {error && <div className="error">{error}</div>}
+      {shortcutNotice && <div className="disclosure arrives" role="status">{shortcutNotice}</div>}
+      {error && <div className="error" role="alert">{error}</div>}
 
       {settings && (
         <details className="settings">

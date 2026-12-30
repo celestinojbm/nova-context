@@ -11,6 +11,7 @@ import {
 import { LiveTalk, routeTranscript, type LiveTalkPhase } from "../../utils/live-talk.js";
 import { newUnsaved, sendUnsaved, type UnsavedMoment } from "../../utils/unsaved-moment.js";
 import { PushToTalkRecorder } from "../../utils/voice.js";
+import { TalkButton } from "./TalkButton.js";
 
 /**
  * Live Context Mode v0 UI. Explicit start/stop, always-visible recording
@@ -137,6 +138,17 @@ export function LivePanel({
   const session = sessionRef.current;
   const live = session?.state() ?? state;
 
+  // The log is short: without this, from the second or third answer on, the new
+  // one lands below its edge and nothing seems to have happened.
+  const logRef = useRef<HTMLDivElement>(null);
+  const answers = live?.qa.length ?? 0;
+  useEffect(() => {
+    const last = logRef.current?.lastElementChild;
+    if (!answers || !(last instanceof HTMLElement) || !logRef.current) return;
+    const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    logRef.current.scrollTo({ top: last.offsetTop - logRef.current.offsetTop, behavior: calm ? "auto" : "smooth" });
+  }, [answers]);
+
   async function saveMoment(note: string) {
     if (!session) return;
     setBusy(true);
@@ -218,7 +230,7 @@ export function LivePanel({
       </div>
       {live.lastError && <div className="disclosure">{live.lastError}</div>}
 
-      <div className="qa-log">
+      <div className="qa-log" ref={logRef} role="log" aria-label="Answers">
         {live.qa.length === 0 && (
           <div className="muted-small">
             Ask about what you're watching — answers use only the live buffer.
@@ -249,35 +261,14 @@ export function LivePanel({
         ))}
       </div>
 
-      <div className="row">
-        <button
-          className={`talk${talkPhase === "listening" ? " talking" : ""}`}
-          onPointerDown={(e) => {
-            if (e.button !== 0) return;
-            // Capture: the release arrives even if the pointer left the button.
-            e.currentTarget.setPointerCapture(e.pointerId);
-            onTalkStart();
-          }}
-          onPointerUp={onTalkStop}
-          onPointerCancel={onTalkStop}
-          onKeyDown={(e) => {
-            if ((e.key === " " || e.key === "Enter") && !e.repeat) onTalkStart();
-          }}
-          onKeyUp={(e) => {
-            if (e.key === " " || e.key === "Enter") onTalkStop();
-          }}
-          onBlur={onTalkStop}
-          onContextMenu={(e) => e.preventDefault()}
-          // Not `disabled`: that drops the focus, and a keyboard user would have
-          // to find the button again after every question.
-          aria-disabled={talkBlocked}
-          title="Hold to talk"
-        >
-          {talkPhase === "listening" ? "● Listening… release to ask" : "🎤 Hold to ask"}
-        </button>
-        {talkPhase === "starting" && <span className="meta">Opening the microphone…</span>}
-        {talkPhase === "transcribing" && <span className="meta">Transcribing…</span>}
-      </div>
+      <TalkButton
+        phase={talkPhase}
+        blocked={talkBlocked}
+        label="🎤 Hold to ask"
+        listeningLabel="● Listening… release to ask"
+        onStart={onTalkStart}
+        onStop={onTalkStop}
+      />
       <textarea
         rows={2}
         placeholder='Ask a question, or type "save this"…'
@@ -315,8 +306,8 @@ export function LivePanel({
           End session
         </button>
       </div>
-      {notice && <div className="success">{notice}</div>}
-      {problem && <div className="error">{problem}</div>}
+      {notice && <div className="success" role="status">{notice}</div>}
+      {problem && <div className="error" role="alert">{problem}</div>}
       <div className="disclosure">
         The live buffer stays on this device and is destroyed when the session
         ends. Questions send a small redacted slice (recent frames + visible

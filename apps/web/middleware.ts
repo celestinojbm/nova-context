@@ -25,5 +25,5 @@ export function middleware(req: NextRequest): NextResponse {
 
 export const config = {
   // Everything except Next internals and static assets.
-  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|icon.svg).*)"],
 };
