@@ -1,5 +1,6 @@
 import type { ListTasksResponse } from "@nova/schema";
 import { revalidatePath } from "next/cache";
+import { SubmitButton } from "../components/SubmitButton";
 import { apiGet, apiSend } from "../lib/api";
 
 export const dynamic = "force-dynamic";
@@ -48,9 +49,9 @@ export default async function TasksPage() {
               name="next"
               value={t.status === "done" ? "open" : "done"}
             />
-            <button type="submit">
+            <SubmitButton>
               {t.status === "done" ? "Reopen" : "Done"}
-            </button>
+            </SubmitButton>
           </form>
           <span className="task-title">{t.title}</span>
           {t.priority !== "normal" && (

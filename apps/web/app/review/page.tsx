@@ -1,5 +1,6 @@
 import type { ListProjectsResponse, ReviewMoment, WeeklyReviewResponse } from "@nova/schema";
 import { revalidatePath } from "next/cache";
+import { SubmitButton } from "../components/SubmitButton";
 import { apiGet, apiSend } from "../lib/api";
 
 export const dynamic = "force-dynamic";
@@ -78,7 +79,7 @@ function MomentRow({
                   ))}
               </select>
             </label>
-            <button type="submit">Link</button>
+            <SubmitButton>Link</SubmitButton>
           </form>
         )}
       </div>

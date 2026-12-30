@@ -2,6 +2,7 @@ import type { ListProjectsResponse } from "@nova/schema";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { ConfirmSubmit } from "../components/ConfirmSubmit";
+import { SubmitButton } from "../components/SubmitButton";
 import { API_URL, apiGet, apiSend, authHeaders } from "../lib/api";
 
 export const dynamic = "force-dynamic";
@@ -69,7 +70,7 @@ export default async function ProjectsPage({
           <input type="checkbox" name="local_only" />
           Local only — facts stay off assistant tokens
         </label>
-        <button type="submit">Create project</button>
+        <SubmitButton>Create project</SubmitButton>
       </form>
       {error && CREATE_ERRORS[error] && (
         <div className="error-banner">{CREATE_ERRORS[error]}</div>

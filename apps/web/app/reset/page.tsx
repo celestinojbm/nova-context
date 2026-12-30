@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { SubmitButton } from "../components/SubmitButton";
 import { API_URL } from "../lib/api";
 
 export const dynamic = "force-dynamic";
@@ -69,7 +70,7 @@ export default async function ResetPage({
               required
             />
           </label>
-          <button type="submit">Set new password</button>
+          <SubmitButton>Set new password</SubmitButton>
         </form>
       )}
     </div>

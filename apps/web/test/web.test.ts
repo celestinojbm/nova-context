@@ -2,6 +2,8 @@ import { NextRequest } from "next/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { apiSend } from "../app/lib/api";
 import { failureText } from "../app/lib/failure";
+import { PAGE_TURN } from "../app/lib/page-turn";
+import { sectionOf } from "../app/lib/sections";
 import { middleware } from "../middleware";
 
 let referer: string | null = null;
@@ -80,5 +82,38 @@ describe("a change made from the web", () => {
     expect(failureText("500")).toMatch(/500/);
     expect(failureText("<b>x")).toBeNull();
     expect(failureText(null)).toBeNull();
+  });
+});
+
+describe("moving around the web", () => {
+  it("marks the section a page belongs to", () => {
+    expect(["/", "/moments/abc", "/projects/abc", "/tasks", "/login"].map(sectionOf)).toEqual([
+      "/", "/", "/projects", "/tasks", "/login",
+    ]);
+  });
+
+  it("only the picture of the moment being opened travels, and it forgets the name", async () => {
+    const listeners = new Map<string, (event: unknown) => void>();
+    const picture = { style: { viewTransitionName: "" } };
+    const asked: string[] = [];
+    const page = {
+      addEventListener: (name: string, run: (event: unknown) => void) => listeners.set(name, run),
+      document: { querySelector: (selector: string) => (asked.push(selector), picture) },
+      location: { href: "https://nova.test/" },
+      window: {},
+    };
+    new Function(...Object.keys(page), PAGE_TURN)(...Object.values(page));
+    const swap = (url: string) => ({
+      viewTransition: { finished: Promise.resolve() },
+      activation: { entry: { url } },
+    });
+    listeners.get("pageswap")!(swap("https://nova.test/moments/0a1b-2c"));
+    expect(asked).toEqual(['[data-moment="0a1b-2c"] img']);
+    expect(picture.style.viewTransitionName).toBe("moment-shot");
+    await Promise.resolve();
+    expect(picture.style.viewTransitionName).toBe("");
+    listeners.get("pageswap")!(swap("https://nova.test/tasks"));
+    listeners.get("pagereveal")!({ viewTransition: null });
+    expect(asked).toHaveLength(1);
   });
 });

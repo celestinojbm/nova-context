@@ -17,7 +17,9 @@ import type { ObjectStore } from "./object-store.js";
  * per-media redaction_state records which).
  */
 
-const THUMB_WIDTH = 320;
+/** The web draws it 180 px wide; a phone puts three real pixels in each of those. */
+const THUMB_WIDTH = 540;
+const THUMB_QUALITY = 82;
 
 export interface IncomingImage {
   dataUrl: string; // already visually redacted (or state says otherwise)
@@ -120,7 +122,7 @@ export class MediaService {
         if (decoded.bitmap.width > THUMB_WIDTH) {
           decoded.resize({ w: THUMB_WIDTH });
         }
-        thumb = await decoded.getBuffer(JimpMime.jpeg);
+        thumb = await decoded.getBuffer(JimpMime.jpeg, { quality: THUMB_QUALITY });
       } catch {
         // Undecodable image: store the original blob without a thumbnail.
         thumb = null;

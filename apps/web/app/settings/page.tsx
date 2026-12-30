@@ -11,6 +11,7 @@ import { revalidatePath } from "next/cache";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { ConfirmSubmit } from "../components/ConfirmSubmit";
+import { SubmitButton } from "../components/SubmitButton";
 import { API_URL, SESSION_COOKIE, apiGet, apiSend, authHeaders } from "../lib/api";
 import { PairExtension } from "./PairExtension";
 
@@ -266,12 +267,12 @@ export default async function SettingsPage({
             New password (10+ characters)
             <input type="password" name="new_password" autoComplete="new-password" minLength={10} required />
           </label>
-          <button type="submit">Change password</button>
+          <SubmitButton>Change password</SubmitButton>
           <p className="muted">Changing your password signs out every other session and device.</p>
         </form>
       </details>
       <form action={revokeAllSessions}>
-        <button type="submit">Sign out everywhere else</button>
+        <SubmitButton>Sign out everywhere else</SubmitButton>
       </form>
 
       <h3>Integrations</h3>
@@ -315,7 +316,7 @@ export default async function SettingsPage({
                     </option>
                   ))}
                 </select>
-                <button type="submit">Save destination</button>
+                <SubmitButton>Save destination</SubmitButton>
               </form>
             ) : (
               <p className="muted">Could not load destinations from Notion right now.</p>
@@ -366,7 +367,7 @@ export default async function SettingsPage({
                         />
                       </label>
                     ))}
-                    <button type="submit">Save mapping</button>
+                    <SubmitButton>Save mapping</SubmitButton>
                   </form>
                 </>
               ) : (
@@ -428,7 +429,7 @@ export default async function SettingsPage({
                   {!s.current && (
                     <form action={revokeSession}>
                       <input type="hidden" name="id" value={s.id} />
-                      <button type="submit">Revoke</button>
+                      <SubmitButton>Revoke</SubmitButton>
                     </form>
                   )}
                 </td>
@@ -618,7 +619,7 @@ export default async function SettingsPage({
           What happened?
           <textarea name="message" rows={4} maxLength={4000} required />
         </label>
-        <button type="submit">Send feedback</button>
+        <SubmitButton>Send feedback</SubmitButton>
       </form>
 
       <h3>Privacy status</h3>

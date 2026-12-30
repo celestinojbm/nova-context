@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { SubmitButton } from "../components/SubmitButton";
 import { API_URL } from "../lib/api";
 import { loginAction, signupAction } from "../lib/auth-actions";
 
@@ -81,7 +82,7 @@ export default async function LoginPage({
             Password
             <input type="password" name="password" autoComplete="current-password" required />
           </label>
-          <button type="submit" className="primary">Sign in</button>
+          <SubmitButton className="primary">Sign in</SubmitButton>
         </form>
         <details className="account-tools">
           <summary>Forgot your password?</summary>
@@ -90,7 +91,7 @@ export default async function LoginPage({
               Account email
               <input type="email" name="email" autoComplete="email" required />
             </label>
-            <button type="submit">Request reset</button>
+            <SubmitButton>Request reset</SubmitButton>
             <p className="muted">
               The operator delivers the single-use reset link out-of-band
               (private alpha has no email sending).
@@ -122,7 +123,7 @@ export default async function LoginPage({
             Invite code (required while sign-ups are invite-only)
             <input type="text" name="invite_code" />
           </label>
-          <button type="submit" className="primary">Create account</button>
+          <SubmitButton className="primary">Create account</SubmitButton>
         </form>
       )}
 

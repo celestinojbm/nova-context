@@ -11,6 +11,7 @@ import {
 import { revalidatePath } from "next/cache";
 import { ConfirmSubmit } from "./components/ConfirmSubmit";
 import { GetStarted } from "./components/GetStarted";
+import { SubmitButton } from "./components/SubmitButton";
 import { PUBLIC_API_URL, apiGet, apiPost, apiSend } from "./lib/api";
 
 export const dynamic = "force-dynamic";
@@ -194,11 +195,19 @@ export default async function TimelinePage({
                 ? ", older page"
                 : ", newest first"}
           </p>
-          {items.map((m) => {
+          {items.map((m, index) => {
             // M8: media pipeline refs first; legacy pre-backfill moments may
             // still carry an inline (already redacted) payload screenshot.
-            const mediaShot = (m as { media?: Array<{ id: string; thumbnail_url: string | null }> })
-              .media?.[0];
+            const mediaShot = (
+              m as {
+                media?: Array<{
+                  id: string;
+                  thumbnail_url: string | null;
+                  width: number | null;
+                  height: number | null;
+                }>;
+              }
+            ).media?.[0];
             const legacyShot = m.payload.screenshot_data_url;
             const imageState = (m.image_redaction?.state as string | undefined) ?? undefined;
             const blockedNote =
@@ -211,12 +220,16 @@ export default async function TimelinePage({
                     : null;
             const title = m.source_meta.title ?? "Untitled capture";
             return (
-              <article className="moment-card" key={m.id}>
+              <article className="moment-card" key={m.id} data-moment={m.id}>
                 {mediaShot ? (
                   // eslint-disable-next-line @next/next/no-img-element
                   <img
                     src={`/media/${mediaShot.id}${mediaShot.thumbnail_url ? "?variant=thumb" : ""}`}
                     alt={`Screenshot of ${title}`}
+                    width={mediaShot.width ?? undefined}
+                    height={mediaShot.height ?? undefined}
+                    loading={index < 4 ? undefined : "lazy"}
+                    decoding="async"
                   />
                 ) : typeof legacyShot === "string" ? (
                   // eslint-disable-next-line @next/next/no-img-element
@@ -305,7 +318,7 @@ export default async function TimelinePage({
                         ))}
                       </select>
                     </label>
-                    <button type="submit">Save link</button>
+                    <SubmitButton>Save link</SubmitButton>
                   </form>
                   <form action={deleteMoment} className="moment-delete">
                     <input type="hidden" name="id" value={m.id} />

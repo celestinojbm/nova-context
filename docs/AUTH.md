@@ -447,7 +447,7 @@ path: authenticated, strictly user-scoped (someone else's id and an
 unknown id are the same 404), and PROXIED — the API decrypts per request
 and streams the bytes with `cache-control: private`. No public objects, no
 signed URLs: nothing can outlive a session, be forwarded, or bypass a
-future revocation. Thumbnails (≤320px, generated at capture, encrypted the
+future revocation. Thumbnails (≤540px wide, generated at capture, encrypted the
 same way) keep the timeline light. Deleting a moment (or a project with
 its moments) deletes the blobs from object storage in the same operation
 and audits the object count; export (`format_version` 2) inlines decrypted

@@ -173,7 +173,9 @@ describe.skipIf(!databaseUrl)("M8: media pipeline", () => {
     expect(thumb.statusCode).toBe(200);
     expect(thumb.headers["content-type"]).toBe("image/jpeg");
     const thumbImg = await Jimp.fromBuffer(thumb.rawPayload);
-    expect(thumbImg.bitmap.width).toBeLessThanOrEqual(320);
+    // The timeline draws it 180 px wide: three real pixels for each one, so it is
+    // sharp on a phone, and never a small picture blown up.
+    expect(thumbImg.bitmap.width).toBe(Math.min(540, img.bitmap.width));
 
     const bob = await createUser(app, `media-bob-${Date.now()}@test.local`);
     const cross = await bob.inject({ method: "GET", url: `/v1/media/${mediaId}` });

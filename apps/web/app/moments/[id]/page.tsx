@@ -7,6 +7,7 @@ import type {
 import { revalidatePath } from "next/cache";
 import { notFound, redirect } from "next/navigation";
 import { ConfirmSubmit } from "../../components/ConfirmSubmit";
+import { SubmitButton } from "../../components/SubmitButton";
 import { API_URL, apiGet, apiSend, authHeaders } from "../../lib/api";
 
 export const dynamic = "force-dynamic";
@@ -156,7 +157,19 @@ export default async function MomentDetailPage({
       {shot ? (
         <a href={`/media/${shot.id}`} target="_blank" rel="noreferrer">
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img className="moment-detail-shot" src={`/media/${shot.id}`} alt={`Screenshot of ${title}`} />
+          <img
+            className="moment-detail-shot"
+            src={`/media/${shot.id}`}
+            alt={`Screenshot of ${title}`}
+            width={shot.width ?? undefined}
+            height={shot.height ?? undefined}
+            // The small one is already here from the timeline: it holds the place until the full one lands.
+            style={
+              shot.thumbnail_url
+                ? { backgroundImage: `url(/media/${shot.id}?variant=thumb)` }
+                : undefined
+            }
+          />
         </a>
       ) : typeof legacyShot === "string" ? (
         // eslint-disable-next-line @next/next/no-img-element
@@ -190,7 +203,7 @@ export default async function MomentDetailPage({
             ))}
           </select>
         </label>
-        <button type="submit">Save link</button>
+        <SubmitButton>Save link</SubmitButton>
       </form>
 
       {m.extracted_text && (
@@ -231,7 +244,7 @@ export default async function MomentDetailPage({
                   <form action={selectVersion} className="task-toggle">
                     <input type="hidden" name="id" value={m.id} />
                     <input type="hidden" name="version" value={v.version} />
-                    <button type="submit">Use this version</button>
+                    <SubmitButton>Use this version</SubmitButton>
                   </form>
                 )}
               </div>
