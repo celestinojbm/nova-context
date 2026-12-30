@@ -11,7 +11,7 @@ import {
 import { revalidatePath } from "next/cache";
 import { ConfirmSubmit } from "./components/ConfirmSubmit";
 import { GetStarted } from "./components/GetStarted";
-import { API_URL, PUBLIC_API_URL, apiGet, apiPost, authHeaders } from "./lib/api";
+import { PUBLIC_API_URL, apiGet, apiPost, apiSend } from "./lib/api";
 
 export const dynamic = "force-dynamic";
 
@@ -19,10 +19,7 @@ async function deleteMoment(formData: FormData) {
   "use server";
   const id = formData.get("id");
   if (typeof id !== "string") return;
-  await fetch(`${API_URL}/v1/context/moments/${id}`, {
-    method: "DELETE",
-    headers: await authHeaders(),
-  });
+  await apiSend("DELETE", `/v1/context/moments/${id}`);
   revalidatePath("/");
   revalidatePath("/projects");
 }
@@ -32,10 +29,8 @@ async function linkMoment(formData: FormData) {
   const id = formData.get("id");
   const projectId = formData.get("project_id");
   if (typeof id !== "string" || typeof projectId !== "string") return;
-  await fetch(`${API_URL}/v1/context/moments/${id}`, {
-    method: "PATCH",
-    headers: { "content-type": "application/json", ...(await authHeaders()) },
-    body: JSON.stringify({ project_id: projectId === "" ? null : projectId }),
+  await apiSend("PATCH", `/v1/context/moments/${id}`, {
+    project_id: projectId === "" ? null : projectId,
   });
   revalidatePath("/");
   revalidatePath("/projects");

@@ -11,7 +11,7 @@ import { revalidatePath } from "next/cache";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { ConfirmSubmit } from "../components/ConfirmSubmit";
-import { API_URL, apiGet, authHeaders, SESSION_COOKIE } from "../lib/api";
+import { API_URL, SESSION_COOKIE, apiGet, apiSend, authHeaders } from "../lib/api";
 import { PairExtension } from "./PairExtension";
 
 export const dynamic = "force-dynamic";
@@ -20,10 +20,7 @@ async function revokeSession(formData: FormData) {
   "use server";
   const id = formData.get("id");
   if (typeof id !== "string") return;
-  await fetch(`${API_URL}/v1/auth/sessions/${id}`, {
-    method: "DELETE",
-    headers: await authHeaders(),
-  });
+  await apiSend("DELETE", `/v1/auth/sessions/${id}`);
   revalidatePath("/settings");
 }
 
@@ -46,10 +43,7 @@ async function changePassword(formData: FormData) {
 
 async function revokeAllSessions() {
   "use server";
-  await fetch(`${API_URL}/v1/auth/sessions/revoke-all`, {
-    method: "POST",
-    headers: await authHeaders(),
-  });
+  await apiSend("POST", "/v1/auth/sessions/revoke-all");
   revalidatePath("/settings");
 }
 
@@ -58,12 +52,7 @@ async function setNotionDestination(formData: FormData) {
   const value = formData.get("destination");
   if (typeof value !== "string") return;
   const destination = value === "" ? null : JSON.parse(value);
-  await fetch(`${API_URL}/v1/integrations/notion/destination`, {
-    method: "PUT",
-    headers: { "content-type": "application/json", ...(await authHeaders()) },
-    body: JSON.stringify({ destination }),
-    cache: "no-store",
-  });
+  await apiSend("PUT", "/v1/integrations/notion/destination", { destination });
   revalidatePath("/settings");
 }
 
@@ -149,10 +138,7 @@ function formatBytes(n: number): string {
 
 async function disconnectNotion() {
   "use server";
-  await fetch(`${API_URL}/v1/integrations/notion`, {
-    method: "DELETE",
-    headers: await authHeaders(),
-  });
+  await apiSend("DELETE", "/v1/integrations/notion");
   revalidatePath("/settings");
 }
 

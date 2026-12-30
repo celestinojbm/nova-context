@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
-import type { ReactNode } from "react";
+import { Suspense, type ReactNode } from "react";
 import type { MeResponse } from "@nova/schema";
+import { ActionFailure } from "./components/ActionFailure";
 import { API_URL, sessionToken } from "./lib/api";
 import { logoutAction } from "./lib/auth-actions";
 import "./globals.css";
@@ -57,7 +58,12 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
             <span className="muted">private alpha</span>
           )}
         </header>
-        <main>{children}</main>
+        <main>
+          <Suspense>
+            <ActionFailure />
+          </Suspense>
+          {children}
+        </main>
       </body>
     </html>
   );

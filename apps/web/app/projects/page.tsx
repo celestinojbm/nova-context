@@ -2,7 +2,7 @@ import type { ListProjectsResponse } from "@nova/schema";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { ConfirmSubmit } from "../components/ConfirmSubmit";
-import { API_URL, apiGet, authHeaders } from "../lib/api";
+import { API_URL, apiGet, apiSend, authHeaders } from "../lib/api";
 
 export const dynamic = "force-dynamic";
 
@@ -10,10 +10,7 @@ async function deleteProject(formData: FormData) {
   "use server";
   const id = formData.get("id");
   if (typeof id !== "string") return;
-  await fetch(`${API_URL}/v1/projects/${id}?delete_moments=true`, {
-    method: "DELETE",
-    headers: await authHeaders(),
-  });
+  await apiSend("DELETE", `/v1/projects/${id}?delete_moments=true`);
   revalidatePath("/projects");
 }
 

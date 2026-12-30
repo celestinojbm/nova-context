@@ -4,7 +4,7 @@ import type {
   ListIntegrationsResponse,
 } from "@nova/schema";
 import { revalidatePath } from "next/cache";
-import { API_URL, apiGet, authHeaders } from "../lib/api";
+import { apiGet, apiSend } from "../lib/api";
 
 export const dynamic = "force-dynamic";
 
@@ -21,11 +21,7 @@ async function decide(formData: FormData) {
     .filter((v): v is string => typeof v === "string" && v.length > 0);
   const body =
     decision === "approve" && mediaIds.length ? { media_ids: mediaIds } : undefined;
-  await fetch(`${API_URL}/v1/actions/${id}/${decision}`, {
-    method: "POST",
-    headers: { "content-type": "application/json", ...(await authHeaders()) },
-    ...(body ? { body: JSON.stringify(body) } : {}),
-  });
+  await apiSend("POST", `/v1/actions/${id}/${decision}`, body);
   revalidatePath("/approvals");
 }
 

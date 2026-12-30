@@ -1,6 +1,6 @@
 import type { ListTasksResponse } from "@nova/schema";
 import { revalidatePath } from "next/cache";
-import { API_URL, apiGet, authHeaders } from "../lib/api";
+import { apiGet, apiSend } from "../lib/api";
 
 export const dynamic = "force-dynamic";
 
@@ -9,11 +9,7 @@ async function toggleTask(formData: FormData) {
   const id = formData.get("id");
   const next = formData.get("next");
   if (typeof id !== "string" || (next !== "open" && next !== "done")) return;
-  await fetch(`${API_URL}/v1/tasks/${id}`, {
-    method: "PATCH",
-    headers: { "content-type": "application/json", ...(await authHeaders()) },
-    body: JSON.stringify({ status: next }),
-  });
+  await apiSend("PATCH", `/v1/tasks/${id}`, { status: next });
   revalidatePath("/tasks");
 }
 
