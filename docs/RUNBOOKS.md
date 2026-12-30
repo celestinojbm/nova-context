@@ -146,10 +146,12 @@ Trigger: `pending_media_deletes > 0` on /status or in `ops:report`.
 ```bash
 pnpm --filter @nova/api auth:reset-token -- <email>   # prints a one-time link, 30-min TTL
 # or set one directly:
-pnpm --filter @nova/api auth:reset-password -- <email>
+NOVA_RESET_EMAIL='<email>' NOVA_RESET_PASSWORD='<new password>' \
+  pnpm --filter @nova/api auth:reset-password
 ```
 In production `auth:reset-token` requires `NOVA_OPERATOR_RESET=yes`.
-Deliver the link out-of-band; completing it revokes all sessions.
+Deliver the link out-of-band. Either way every session and namespace token of
+the account is revoked.
 
 ## Revoke sessions
 

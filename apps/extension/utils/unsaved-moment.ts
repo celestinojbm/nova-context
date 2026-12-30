@@ -11,6 +11,8 @@ import { postMoment, type ExtensionSettings } from "./api.js";
 export interface UnsavedMoment {
   /** Sent as Idempotency-Key: every retry is the same moment. */
   key: string;
+  /** The same, for the capture without its image (see sendUnsaved). */
+  imagelessKey: string;
   body: CreateContextMomentRequest;
   /** The Screenshots setting its image was taken under. */
   mode: CaptureMode;
@@ -18,6 +20,7 @@ export interface UnsavedMoment {
 
 export const newUnsaved = (body: CreateContextMomentRequest, mode: CaptureMode): UnsavedMoment => ({
   key: crypto.randomUUID(),
+  imagelessKey: crypto.randomUUID(),
   body,
   mode,
 });
@@ -32,5 +35,5 @@ export async function sendUnsaved(
     return postMoment(settings, moment.body, moment.key);
   }
   const payload = applyCaptureMode({ ...moment.body.payload }, "text_only");
-  return postMoment(settings, { ...moment.body, payload }, crypto.randomUUID());
+  return postMoment(settings, { ...moment.body, payload }, moment.imagelessKey);
 }

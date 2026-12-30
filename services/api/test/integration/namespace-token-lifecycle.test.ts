@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "../../src/app.js";
 import { migrate } from "../../src/db/migrate.js";
 import { loadEnv } from "../../src/env.js";
+import { operatorPasswordReset } from "../../src/auth/operator-reset.js";
 import { sha256Hex } from "../../src/auth/sessions.js";
 import { authedInject, createUser, type TestUser } from "./helpers.js";
 
@@ -83,6 +84,29 @@ describe.skipIf(!databaseUrl)("namespace tokens and account security", () => {
     expect(res.statusCode).toBe(200);
     expect(await reads(token)).toBe(401);
     expect(await reads(foreign)).toBe(200);
+  });
+
+  it("so does the operator's reset, and the new password works", async () => {
+    const [user, other] = [await account(), await account()];
+    const [token, foreign] = [await issue(user), await issue(other)];
+    const { rows } = await db.query(`SELECT email FROM users WHERE id = $1`, [user.userId]);
+    const client = await db.connect();
+    try {
+      const done = await operatorPasswordReset(client, rows[0].email, "another-long-password");
+      expect(done).toEqual({ sessions: 1, tokens: 1 });
+      expect(await operatorPasswordReset(client, "nobody@nova.local", "another-long-password")).toBeNull();
+    } finally {
+      client.release();
+    }
+    expect(await reads(token)).toBe(401);
+    expect((await user.inject({ method: "GET", url: "/v1/projects" })).statusCode).toBe(401);
+    expect(await reads(foreign)).toBe(200);
+    const login = await app.inject({
+      method: "POST",
+      url: "/v1/auth/login",
+      payload: { email: rows[0].email, password: "another-long-password" },
+    });
+    expect(login.statusCode).toBe(200);
   });
 
   it("a paired extension cannot issue or rotate one", async () => {

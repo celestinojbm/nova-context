@@ -5,6 +5,7 @@ import {
   changedSettings,
   disconnect,
   fetchProjects,
+  isOtherAccount,
   loadSettings,
   postMoment,
   saveSettings,
@@ -108,6 +109,11 @@ export function App() {
       const changed = changedSettings(changes);
       if (!changed) return;
       setSettings((prev) => (prev ? { ...prev, ...changed } : prev));
+      if (isOtherAccount(changes)) {
+        // What was not saved belongs to the account it was captured under.
+        forgetUnsaved();
+        setState("idle");
+      }
       if (changed.deviceToken) setSessionNotice(null);
       if (changed.deviceToken === "") {
         // An unsaved capture waits on its card and shows again on reconnect.

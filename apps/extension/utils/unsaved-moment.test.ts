@@ -41,7 +41,10 @@ describe("a live moment the user asked to save", () => {
     expect(sent[0]!.body.payload).toEqual({ dom_extract: { main_text: "x" } });
     // Nova may already hold the one with the image: this is another capture.
     expect(sent[0]!.key).not.toBe(moment.key);
+    // Its answer was lost: trying again is still that other capture.
+    await sendUnsaved({ ...settings, captureMode: "text_only" }, moment);
+    expect(sent[1]).toEqual(sent[0]);
     await sendUnsaved(settings, newUnsaved(body, "blurred"));
-    expect(sent[1]!.body.payload?.screenshot_data_url).toBeTruthy();
+    expect(sent[2]!.body.payload?.screenshot_data_url).toBeTruthy();
   });
 });

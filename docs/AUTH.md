@@ -32,9 +32,9 @@ parts without adding security for this topology. The session model above is
 the well-trodden "server-side session" pattern; when the developer platform
 opens the API to third parties, OAuth 2.1 + PKCE + scopes layers on top of
 these same `sessions`/`users` tables (the schema was built for it).
-**Limitations accepted:** no SSO, no passkeys, password reset is manual
-(operator resets `password_hash`) — acceptable for a private alpha, revisit
-before any public beta.
+**Limitations accepted:** no SSO, no passkeys, and an operator hands over the
+password-reset link (there is no email sender) — acceptable for a private
+alpha, revisit before any public beta.
 
 ## Per-surface flows
 
@@ -308,7 +308,7 @@ and end-to-end persistence without needing OCR.
   token would otherwise breed a credential that outlives it.
 - Operator reset: `NOVA_RESET_EMAIL=... NOVA_RESET_PASSWORD=... pnpm
   --filter @nova/api auth:reset-password` — sets the hash and revokes ALL
-  sessions; the documented recovery path (no self-service reset in alpha).
+  sessions and namespace tokens. The one-time link below is the usual way.
 - Rate limiting is **Redis-backed** when `REDIS_URL` is set (fixed window
   shared across instances, `NOVA_RATE_LIMIT_MAX` per 15 min per IP); the M5
   in-memory limiter remains the single-instance fallback. Redis errors fail
