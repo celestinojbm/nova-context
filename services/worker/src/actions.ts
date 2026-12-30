@@ -14,7 +14,9 @@ import type { WorkerEnv } from "./env.js";
 import {
   HttpNotionClient,
   NotionTransientError,
+  type CreatedNotionPage,
   type NotionClient,
+  type NotionParent,
 } from "./notion-client.js";
 
 /** Mirrors services/api/src/queue.ts — the producer side of this contract. */
@@ -86,7 +88,9 @@ export async function markActionFailed(
  *   - a previously stored external id short-circuits to 'done' without a
  *     second provider call (job retry / redelivery safe);
  *   - the provider call happens once per attempt, and the external id is
- *     persisted in the same statement that completes the action.
+ *     persisted in the same statement that completes the action;
+ *   - an attempt to create leaves a mark first: if its answer is lost (cut
+ *     connection, dead worker), the page is looked up before making another.
  * Throws NotionTransientError to request a queue retry; terminal problems
  * (no connection, undecryptable token, provider 4xx) mark the action
  * 'failed' and throw UnrecoverableError so BullMQ stops early.
@@ -198,6 +202,22 @@ export async function executeAction(
       imageMaskedRegions: Number(action.image_redaction?.masked ?? 0),
     },
   );
+
+  let earlier = (action.result as {
+    creating?: { at: string; type: NotionParent["type"]; id: string };
+  } | null)?.creating;
+  /** The page an unanswered create may have made. An integration that cannot
+   * read the destination has no way to tell: it creates, as it always did. */
+  const findEarlier = async (): Promise<CreatedNotionPage | null> => {
+    if (!earlier) return null;
+    try {
+      return await deps.notion.findCreatedPage(token, earlier, action.id, new Date(earlier.at));
+    } catch (err) {
+      if (err instanceof NotionTransientError) throw err;
+      log.warn({ action_id: action.id }, "could not look for an earlier page");
+      return null;
+    }
+  };
 
   try {
     // M7 destination resolution: approval-time override > user default >
@@ -326,13 +346,30 @@ export async function executeAction(
       mediaUploadIds = approvedMediaIds.map((id) => uploadsById[id]!);
     }
 
-    const page = await deps.notion.createPage(
-      token,
-      parent,
-      content,
-      mappedProperties,
-      mediaUploadIds,
-    );
+    let page = await findEarlier();
+    if (!page) {
+      earlier = { at: new Date().toISOString(), type: parent.type, id: parent.id };
+      await db.query(
+        `UPDATE actions
+         SET result = jsonb_set(coalesce(result, '{}'::jsonb), '{creating}', $1::jsonb),
+             updated_at = now()
+         WHERE id = $2`,
+        [JSON.stringify(earlier), action.id],
+      );
+      try {
+        page = await deps.notion.createPage(
+          token,
+          parent,
+          content,
+          mappedProperties,
+          mediaUploadIds,
+        );
+      } catch (err) {
+        if (!(err instanceof NotionTransientError)) throw err;
+        page = await findEarlier();
+        if (!page) throw err; // queue retries
+      }
+    }
     // External id lands in the SAME statement that completes the action, so
     // any later redelivery takes the short-circuit path above.
     await db.query(

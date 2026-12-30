@@ -120,6 +120,44 @@ describe.skipIf(!databaseUrl)("M20a memory facts (integration)", () => {
     expect(b.rows).toEqual([{ slug: "default" }]);
   });
 
+  it("facts of a project without a namespace never land in 'default'", async () => {
+    const live = await db.query(`INSERT INTO projects (user_id, name) VALUES ($1, 'No space yet') RETURNING id`, [userId]);
+    const inLive = await moment("Carlos trabaja en el equipo de datos.", "applied", live.rows[0].id);
+    await writeMomentFacts(db, inLive);
+    const a = await db.query(
+      `SELECT n.project_id FROM memory_items mi LEFT JOIN memory_namespaces n ON n.id = mi.namespace_id WHERE mi.moment_id = $1`,
+      [inLive]);
+    expect(a.rows).toEqual([{ project_id: live.rows[0].id }]);
+
+    const gone = await db.query(
+      `INSERT INTO projects (user_id, name, archived) VALUES ($1, 'Archived', true) RETURNING id`, [userId]);
+    const inGone = await moment("Carlos trabaja en el equipo de datos.", "applied", gone.rows[0].id);
+    await writeMomentFacts(db, inGone);
+    const b = await db.query("SELECT namespace_id FROM memory_items WHERE moment_id = $1", [inGone]);
+    expect(b.rows).toEqual([{ namespace_id: null }]);
+  });
+
+  it("a moment made local-only while its facts are written keeps them local", async () => {
+    const p = await db.query(
+      `INSERT INTO projects (user_id, name, local_only) VALUES ($1, 'Local meanwhile', true) RETURNING id`, [userId]);
+    const id = await moment("Lucía vive en Valencia.", "applied");
+    // The user links the private project right after the text has been read.
+    let linked = false;
+    const racing = {
+      connect: async () => {
+        if (!linked) {
+          linked = true;
+          await db.query("UPDATE context_moments SET project_id = $2 WHERE id = $1", [id, p.rows[0].id]);
+        }
+        return db.connect();
+      },
+      query: db.query.bind(db),
+    } as unknown as pg.Pool;
+    await writeMomentFacts(racing, id);
+    const { rows } = await db.query("SELECT local_only FROM memory_items WHERE moment_id = $1", [id]);
+    expect(rows).toEqual([{ local_only: true }]);
+  });
+
   it("enrichment only writes facts when the flag is on; moment delete cascades", async () => {
     const off = await moment("Fluvia usa Supabase como backend.", "applied");
     await enrichMoment(db, { enricher: null, embedder: null, analytics: "off" }, off);

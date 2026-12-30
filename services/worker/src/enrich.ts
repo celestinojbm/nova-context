@@ -12,6 +12,7 @@ import type {
   ParsedIntent,
 } from "@nova/schema";
 import type pg from "pg";
+import { log } from "./log.js";
 import { writeMomentFacts } from "./memory/write-facts.js";
 
 /**
@@ -20,7 +21,8 @@ import { writeMomentFacts } from "./memory/write-facts.js";
  * Writes: summary, entities (+mentions), enrichment jsonb (tags, priority,
  * candidates, project candidates), refined intent, proposed actions rows,
  * and an embedding when a provider is configured. Every leg degrades: no
- * LLM → local heuristics; no embedder → no vector, still 'completed'.
+ * LLM → local heuristics; no embedder, or one that fails on every attempt →
+ * no vector, still 'completed'.
  */
 
 export interface EnrichDeps {
@@ -94,6 +96,9 @@ export async function enrichMoment(
   db: pg.Pool,
   deps: EnrichDeps,
   momentId: string,
+  /** No retry follows: a vector that cannot be made no longer holds back the
+   * summary, tags and suggestions that are ready. */
+  lastAttempt = false,
 ): Promise<EnrichmentResult> {
   const { rows } = await db.query<MomentForEnrichment>(
     `SELECT id, user_id, project_id, source_meta, extracted_text, intent_text, intent_parsed
@@ -135,8 +140,32 @@ export async function enrichMoment(
     draft = localEnrichmentDraft(localInput);
   }
 
+  // 1b. The vector, before anything is written: a failure here is retried,
+  //     and a retry must not find half a result.
+  let vector: number[] | null = null;
+  if (deps.embedder) {
+    const embedText = [
+      moment.source_meta["title"],
+      draft.summary,
+      moment.intent_text,
+      (moment.extracted_text ?? "").slice(0, 8000),
+    ]
+      .filter(Boolean)
+      .join("\n");
+    try {
+      vector = await deps.embedder.embed(embedText);
+    } catch (err) {
+      if (!lastAttempt) throw err;
+      log.warn(
+        { moment_id: momentId, error_class: (err as Error)?.name },
+        "embedding unavailable; enriched without it",
+      );
+    }
+  }
+
   // 2. Refine the stored intent when the LLM reclassified it. The heuristic
-  //    parse from capture time is kept otherwise (never degrade stored data).
+  //    parse from capture time is kept otherwise (never degrade stored data),
+  //    and so is whatever the user corrected while the model was thinking.
   if (
     draft.provider === "llm" &&
     draft.refined_action_type &&
@@ -150,10 +179,16 @@ export async function enrichMoment(
       parser: "llm",
       model: draft.model,
     };
-    await db.query(`UPDATE context_moments SET intent_parsed = $1 WHERE id = $2`, [
-      JSON.stringify(refined),
-      momentId,
-    ]);
+    await db.query(
+      `UPDATE context_moments SET intent_parsed = $1
+       WHERE id = $2 AND intent_text IS NOT DISTINCT FROM $3 AND intent_parsed = $4::jsonb`,
+      [
+        JSON.stringify(refined),
+        momentId,
+        moment.intent_text,
+        JSON.stringify(moment.intent_parsed),
+      ],
+    );
   }
 
   // 3. Entities: upsert + mention edges. One statement, gated on the moment
@@ -180,19 +215,19 @@ export async function enrichMoment(
 
   // 4. Action candidates → proposed actions (approval queue). Model-suggested
   //    work is NEVER auto-executed regardless of tier (docs/ACTION_ENGINE.md);
-  //    a human approves it in the web app. Deduped per moment+title.
+  //    a human approves it in the web app. Deduped per moment+title. The
+  //    project is the one the moment has NOW: the user may have linked another.
   for (const candidate of draft.action_candidates) {
     await db.query(
       `INSERT INTO actions (user_id, moment_id, project_id, action_type, risk_tier, status, payload)
-       SELECT $1, $2, $3, $4, $5, 'proposed', $6
+       SELECT m.user_id, m.id, m.project_id, $2::text, $3, 'proposed', $4
+       FROM (SELECT * FROM context_moments WHERE id = $1 FOR SHARE) m
        WHERE NOT EXISTS (
          SELECT 1 FROM actions
-         WHERE moment_id = $2 AND action_type = $4 AND payload->>'title' = $7
+         WHERE moment_id = $1 AND action_type = $2 AND payload->>'title' = $5
        )`,
       [
-        moment.user_id,
         momentId,
-        moment.project_id,
         candidate.action_type,
         candidate.risk_tier,
         JSON.stringify({
@@ -231,17 +266,8 @@ export async function enrichMoment(
   }
 
   // 6. Embedding (optional). One vector per moment; replaces prior versions.
-  let embedded = false;
-  if (deps.embedder) {
-    const embedText = [
-      moment.source_meta["title"],
-      draft.summary,
-      moment.intent_text,
-      (moment.extracted_text ?? "").slice(0, 8000),
-    ]
-      .filter(Boolean)
-      .join("\n");
-    const vector = await deps.embedder.embed(embedText);
+  const embedded = vector !== null;
+  if (deps.embedder && vector) {
     await db.query(
       `DELETE FROM embeddings WHERE owner_kind = 'moment' AND owner_id = $1`,
       [momentId],
@@ -254,7 +280,6 @@ export async function enrichMoment(
        FROM context_moments WHERE id = $1 FOR KEY SHARE`,
       [momentId, deps.embedder.model, `[${vector.join(",")}]`],
     );
-    embedded = true;
   }
 
   // 7. Finalize.
