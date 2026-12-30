@@ -103,6 +103,11 @@ export function follow(current: number, target: number, dt: number, seconds: num
   return Math.abs(target - next) < 1e-3 ? target : next;
 }
 
+/** True while two poses differ: a drawing at rest asks for no more frames. */
+export function moved<Pose extends object>(before: Pose, after: Pose) {
+  return (Object.keys(after) as (keyof Pose)[]).some((key) => before[key] !== after[key]);
+}
+
 export interface Spring {
   at: number;
   rate: number;

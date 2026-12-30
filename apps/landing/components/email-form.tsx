@@ -31,6 +31,7 @@ export function EmailForm({ copy }: { copy: EmailCopy }) {
             aria-invalid={invalid || undefined}
             aria-describedby={`${id}-help`}
             placeholder={copy.placeholder}
+            defaultValue={state.email ?? ""}
           />
           <div aria-hidden="true" className="pointer-events-none absolute -left-[9999px] h-px w-px overflow-hidden opacity-0">
             <label htmlFor={`${id}-company`}>{copy.honeypot}</label>
@@ -38,14 +39,14 @@ export function EmailForm({ copy }: { copy: EmailCopy }) {
           </div>
           <FieldDescription id={`${id}-help`}>{copy.help}</FieldDescription>
           {state.status === "ok" ? (
-            <p role="status" className="text-lg text-foreground">
+            <p role="status" className="appear text-lg text-foreground">
               {message}
             </p>
           ) : message ? (
-            <FieldError>{message}</FieldError>
+            <FieldError className="appear">{message}</FieldError>
           ) : null}
         </Field>
-        <Button type="submit" disabled={pending} className="w-full sm:w-auto">
+        <Button type="submit" aria-busy={pending || undefined} disabled={pending} className="w-full sm:w-auto">
           {copy.submit}
         </Button>
       </FieldGroup>

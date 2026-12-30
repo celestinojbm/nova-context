@@ -142,7 +142,7 @@ export function Plate({
               {hint}
             </span>
           ) : null}
-          <span className="iso-plate-corner" data-corner="readout" data-readout="" aria-live="polite">
+          <span className="iso-plate-corner" data-corner="readout" data-readout="">
             {readout}
           </span>
         </div>

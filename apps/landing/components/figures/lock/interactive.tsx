@@ -2,10 +2,10 @@
 
 import * as React from "react";
 import { Plate } from "../../iso/marks";
-import { asksForStillness, follow, useInView, useReadout } from "../../iso/live";
+import { follow, moved, useInView, useLoop, useReadout } from "../../iso/live";
 import { LockDrawing } from "./drawing";
 import { HEIGHT, LOCK_CAPTION, LOCK_KEYS, REST_LOCK_VISUAL, WIDTH, lockVisual } from "./geometry";
-import { REST_LOCK, REST_LOCK_READOUT, lockReadout, lockTour, stepLock, type LockInput, type LockPose } from "./model";
+import { REST_LOCK, REST_LOCK_READOUT, lockReadout, lockTour, stepLock, TOUR, type LockInput, type LockPose } from "./model";
 
 function paint(scope: HTMLElement | null, pose: LockPose, say: (text: string) => void) {
   if (!scope) return;
@@ -31,33 +31,25 @@ export default function LockInteractive() {
   const sayRef = React.useRef(say);
   sayRef.current = say;
 
-  const settle = React.useCallback(() => {
-    if (!asksForStillness()) return;
-    for (let step = 0; step < 6; step += 1) pose.current = stepLock(pose.current, input.current, 1, true, follow);
+  // Two rounds show how it works; then it rests until someone uses it or scrolls back to it.
+  const settle = useLoop((dt, calm) => {
+    const touring = !touched.current && !calm && clock.current < TOUR;
+    const desired = touring ? lockTour(clock.current) : input.current;
+    if (touring) clock.current += dt;
+    const before = pose.current;
+    pose.current = stepLock(before, desired, dt, calm, follow);
     paint(anchor.current, pose.current, sayRef.current);
-  }, [anchor]);
+    return touring || moved(before, pose.current);
+  }, inView);
 
   React.useEffect(() => {
-    let frame = 0;
-    let last = 0;
-    const tick = (now: number) => {
-      const dt = last ? Math.min((now - last) / 1000, 1 / 30) : 1 / 60;
-      last = now;
-      const calm = asksForStillness();
-      const touring = !touched.current && !calm;
-      const desired = touring ? lockTour(clock.current) : input.current;
-      if (touring) clock.current += dt;
-      pose.current = stepLock(pose.current, desired, dt, calm, follow);
-      paint(anchor.current, pose.current, sayRef.current);
-      frame = requestAnimationFrame(tick);
-    };
-    if (inView && !asksForStillness()) frame = requestAnimationFrame(tick);
-    else paint(anchor.current, pose.current, sayRef.current);
-    return () => cancelAnimationFrame(frame);
-  }, [anchor, inView]);
+    if (!inView) clock.current = 0;
+  }, [inView]);
 
+  // The caption speaks to screen readers only once the person is the one moving the pieces.
   const mark = () => {
     touched.current = true;
+    anchor.current?.closest(".iso-plate")?.querySelector("[data-readout]")?.setAttribute("aria-live", "polite");
   };
 
   return (

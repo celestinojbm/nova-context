@@ -50,6 +50,8 @@ export function stepCapture(pose: CapturePose, input: CaptureInput, dt: number, 
 type Follow = (current: number, target: number, dt: number, seconds: number, calm: boolean) => number;
 
 const LOOP = 9.2;
+/** The drawing shows itself twice. */
+export const TOUR = LOOP * 2;
 
 /** Recorrido en reposo: ver, hablar, confirmar, sellar, volver. */
 export function tourAt(time: number): CaptureInput {

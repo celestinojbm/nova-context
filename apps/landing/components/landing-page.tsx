@@ -1,8 +1,10 @@
+import type { CSSProperties } from "react";
 import { LogoLockup, Symbol } from "@/components/brand/mark";
 import { EmailForm } from "@/components/email-form";
 import { CaptureSlot } from "@/components/figures/capture/slot";
 import { LockSlot } from "@/components/figures/lock/slot";
 import { HeroDemoSlot } from "@/components/hero-demo-slot";
+import { SectionNav } from "@/components/section-nav";
 import { SectionHeading } from "@/components/section-heading";
 import type { LandingCopy } from "@/content/types";
 
@@ -26,25 +28,19 @@ export function LandingPage({ copy }: { copy: LandingCopy }) {
           <a href="#inicio" aria-label="nova context" className="text-white">
             <LogoLockup />
           </a>
-          <nav className="flex max-w-full flex-wrap gap-x-8 gap-y-2 text-lg text-[#A1A1A1]">
-            <a href="#como-funciona" className="hover:text-[#EDEDED]">
-              {copy.nav.how}
-            </a>
-            <a href="#modos" className="hover:text-[#EDEDED]">
-              {copy.nav.modes}
-            </a>
-            <a href="#aprobacion" className="hover:text-[#EDEDED]">
-              {copy.nav.approval}
-            </a>
-            <a href="#que-es" className="hover:text-[#EDEDED]">
-              {copy.nav.what}
-            </a>
-          </nav>
+          <SectionNav
+            items={[
+              { id: "como-funciona", label: copy.nav.how },
+              { id: "modos", label: copy.nav.modes },
+              { id: "aprobacion", label: copy.nav.approval },
+              { id: "que-es", label: copy.nav.what },
+            ]}
+          />
           <a
             href={copy.language.href}
             hrefLang={copy.language.hrefLang}
             lang={copy.language.hrefLang}
-            className="font-mono text-sm tracking-[0.08em] text-[#A1A1A1] uppercase hover:text-[#EDEDED] md:ml-auto"
+            className="font-mono text-sm tracking-[0.08em] text-[#A1A1A1] uppercase transition-colors duration-150 hover:text-[#EDEDED] max-md:order-1 ml-auto"
           >
             {copy.language.label}
           </a>
@@ -75,7 +71,7 @@ export function LandingPage({ copy }: { copy: LandingCopy }) {
             <Symbol variant="hero" className="h-full w-full" />
           </div>
           {copy.hero.tags.map((tag, index) => (
-            <span key={tag} className={`hero-tag hidden lg:inline ${tagClass[index]}`}>
+            <span key={tag} style={{ "--at": index } as CSSProperties} className={`hero-tag hidden lg:inline ${tagClass[index]}`}>
               {tag}
             </span>
           ))}
@@ -127,7 +123,7 @@ export function LandingPage({ copy }: { copy: LandingCopy }) {
           ))}
         </section>
 
-        <section className="flex max-w-2xl flex-col gap-4 border-t border-white/10 pt-10">
+        <section id="escribenos" className="flex max-w-2xl flex-col gap-4 border-t border-white/10 pt-10">
           <SectionHeading>{copy.contact.title}</SectionHeading>
           <p className="text-[#A1A1A1]">{copy.contact.body}</p>
           <EmailForm copy={copy.email} />

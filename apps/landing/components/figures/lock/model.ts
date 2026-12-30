@@ -38,6 +38,8 @@ export function stepLock(pose: LockPose, input: LockInput, dt: number, calm: boo
 }
 
 const LOOP = 10;
+/** The drawing shows itself twice. */
+export const TOUR = LOOP * 2;
 
 export function lockTour(time: number): LockInput {
   const at = time % LOOP;
