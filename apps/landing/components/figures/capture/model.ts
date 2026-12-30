@@ -25,15 +25,16 @@ export const REST_POSE: CapturePose = {
   said: false,
 };
 
-export const REST_READOUT = "en reposo · nada guardado";
+export type CaptureStage = "rest" | "seen" | "said" | "bolted" | "stamping" | "sealed";
 
-export function readoutOf(pose: CapturePose): string {
-  if (pose.card > 0.85 && pose.stamp > 0.9) return "sellado · el momento entra en el proyecto";
-  if (pose.stamp > 0.15) return "el sello baja · solo porque confirmaste";
-  if (pose.arm > 0.82 && !pose.said) return "perno echado · aún no has hablado";
-  if ((pose.talk > 0.45 || pose.said) && pose.stamp < 0.15) return "dicho · pendiente de tu confirmación";
-  if (pose.seen > 0.45) return "visto · todavía no se guarda";
-  return REST_READOUT;
+/** Qué está pasando. Las palabras las pone el idioma de la página (content/). */
+export function captureStage(pose: CapturePose): CaptureStage {
+  if (pose.card > 0.85 && pose.stamp > 0.9) return "sealed";
+  if (pose.stamp > 0.15) return "stamping";
+  if (pose.arm > 0.82 && !pose.said) return "bolted";
+  if ((pose.talk > 0.45 || pose.said) && pose.stamp < 0.15) return "said";
+  if (pose.seen > 0.45) return "seen";
+  return "rest";
 }
 
 /** El sello espera a que el perno esté echado y a que hayas hablado. El perno no retrocede mientras el sello está abajo. */

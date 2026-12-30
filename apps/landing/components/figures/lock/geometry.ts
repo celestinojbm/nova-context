@@ -154,15 +154,6 @@ export const ART = {
   hinge: [drum(52, 46, 1.6, 16, 8, 10, 0.1), drum(172, 46, 1.6, 16, 8, 10, 0.1), drum(52, 46, 1.6, 60, 8, 10, 0.1), drum(172, 46, 1.6, 60, 8, 10, 0.1)],
 };
 
-export const LOCK_KEYS = [
-  { mark: "lit" as const, label: "La ficha que puede salir" },
-  { mark: "edge" as const, label: "El pestillo, que solo cede con la llave" },
-  { mark: "dotted" as const, label: "El cajón del proyecto, cuando se asoma" },
-];
-
-export const LOCK_CAPTION =
-  "Tres cajones: bandeja, proyecto y archivo. El del medio se asoma para enseñar el momento y no abre la salida. La llave entra en la tapa; entonces el pestillo se retira, la trampilla baja y la ficha puede salir. Antes de eso, no.";
-
 export const HITS = {
   drawer: iso([116, 44, MID_Z + 10], P),
   key: iso([ROSE_X, ROSE_Y, ROSE_Z + KEY_TRAVEL + 8], P),

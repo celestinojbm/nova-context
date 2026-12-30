@@ -820,11 +820,12 @@ const PromptBar: React.FC<PromptBarProps> = ({
             data-on={plusOpen ? '' : undefined}
             onMouseDown={e => e.preventDefault()}
             onClick={() => {
+              // Focusing the field closes every menu, so it goes first.
+              focusInput();
               setModelOpen(false);
               setEffortOpen(false);
               setActive(0);
-              setPlusOpen(v => !v);
-              focusInput();
+              setPlusOpen(!plusOpen);
             }}
           >
             <HugeiconsIcon icon={PlusSignIcon} size={16} strokeWidth={2} />
@@ -838,11 +839,12 @@ const PromptBar: React.FC<PromptBarProps> = ({
               data-on={modelOpen ? '' : undefined}
               onMouseDown={e => e.preventDefault()}
               onClick={() => {
+                // Focusing the field closes every menu, so it goes first.
+                focusInput();
                 setPlusOpen(false);
                 setEffortOpen(false);
                 setActive(Math.max(0, models.indexOf(model)));
-                setModelOpen(v => !v);
-                focusInput();
+                setModelOpen(!modelOpen);
               }}
             >
               <span>{model.name}</span>
@@ -859,10 +861,11 @@ const PromptBar: React.FC<PromptBarProps> = ({
               data-max={maxed ? '' : undefined}
               onMouseDown={e => e.preventDefault()}
               onClick={() => {
+                // Focusing the field closes every menu, so it goes first.
+                focusInput();
                 setPlusOpen(false);
                 setModelOpen(false);
-                setEffortOpen(v => !v);
-                focusInput();
+                setEffortOpen(!effortOpen);
               }}
             >
               <HugeiconsIcon icon={SparklesIcon} size={13} strokeWidth={2} />

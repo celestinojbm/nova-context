@@ -15,15 +15,16 @@ export interface LockInput {
 
 export const REST_LOCK: LockPose = { drawer: 0, key: 0, bolt: 0, door: 0, card: 0 };
 
-export const REST_LOCK_READOUT = "cerrado · nada sale";
+export type LockStage = "rest" | "peek" | "turned" | "clear" | "opening" | "out";
 
-export function lockReadout(pose: LockPose): string {
-  if (pose.card > 0.85) return "la acción sale · porque echaste la llave";
-  if (pose.key > 0.75 && pose.bolt < 0.85) return "llave metida · el pestillo cede";
-  if (pose.door > 0.2 && pose.card < 0.85) return "la trampilla abre · la ficha empieza a salir";
-  if (pose.drawer > 0.45 && pose.key < 0.4) return "el proyecto se asoma · la salida sigue cerrada";
-  if (pose.key > 0.75) return "pestillo retirado · la salida está franca";
-  return REST_LOCK_READOUT;
+/** Qué está pasando. Las palabras las pone el idioma de la página (content/). */
+export function lockStage(pose: LockPose): LockStage {
+  if (pose.card > 0.85) return "out";
+  if (pose.key > 0.75 && pose.bolt < 0.85) return "turned";
+  if (pose.door > 0.2 && pose.card < 0.85) return "opening";
+  if (pose.drawer > 0.45 && pose.key < 0.4) return "peek";
+  if (pose.key > 0.75) return "clear";
+  return "rest";
 }
 
 type Follow = (current: number, target: number, dt: number, seconds: number, calm: boolean) => number;

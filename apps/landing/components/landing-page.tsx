@@ -18,11 +18,6 @@ const tagClass = [
 export function LandingPage({ copy }: { copy: LandingCopy }) {
   return (
     <>
-      <script
-        dangerouslySetInnerHTML={{
-          __html: `document.documentElement.lang=${JSON.stringify(copy.lang)}`,
-        }}
-      />
       <header className="sticky top-0 z-20 border-b border-white/10 bg-black/80 backdrop-blur">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-10 gap-y-3 px-5 py-4 md:min-h-[76px] md:px-16">
           <a href="#inicio" aria-label="nova context" className="text-white">
@@ -88,7 +83,7 @@ export function LandingPage({ copy }: { copy: LandingCopy }) {
         <section id="como-funciona" className="flex flex-col gap-6">
           <SectionHeading>{copy.how.title}</SectionHeading>
           <p className="max-w-2xl text-[#A1A1A1]">{copy.how.body}</p>
-          <CaptureSlot />
+          <CaptureSlot copy={copy.figures.capture} />
           <div className="grid gap-8 md:grid-cols-3">
             {copy.how.steps.map((step) => (
               <article key={step.title} className="flex flex-col gap-2">
@@ -111,7 +106,7 @@ export function LandingPage({ copy }: { copy: LandingCopy }) {
         <section id="aprobacion" className="flex flex-col gap-6">
           <SectionHeading>{copy.approval.title}</SectionHeading>
           <p className="max-w-2xl text-[#A1A1A1]">{copy.approval.body}</p>
-          <LockSlot />
+          <LockSlot copy={copy.figures.lock} />
         </section>
 
         <section id="que-es" className="flex max-w-2xl flex-col gap-4">

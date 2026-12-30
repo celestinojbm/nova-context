@@ -1,3 +1,6 @@
+import type { CaptureStage } from "@/components/figures/capture/model";
+import type { LockStage } from "@/components/figures/lock/model";
+
 export interface EmailCopy {
   label: string;
   placeholder: string;
@@ -19,6 +22,21 @@ export interface DemoCommand {
   name: string;
   description: string;
 }
+
+/** The words of a figure. Stages come from its model. */
+export interface FigureCopy<Stage extends string> {
+  title: string;
+  hint: string;
+  /** Heard on reaching the figure: what it is and which keys move it. */
+  help: string;
+  /** Heard for the still drawing. */
+  atRest: string;
+  keys: { lit: string; edge: string; dotted: string };
+  caption: string;
+  readouts: Record<Stage, string>;
+}
+export type CaptureFigureCopy = FigureCopy<CaptureStage>;
+export type LockFigureCopy = FigureCopy<LockStage> & { exit: string };
 
 export interface LandingCopy {
   lang: "es" | "en";
@@ -64,6 +82,7 @@ export interface LandingCopy {
       stop: string;
     };
   };
+  figures: { capture: CaptureFigureCopy; lock: LockFigureCopy };
   how: {
     title: string;
     body: string;

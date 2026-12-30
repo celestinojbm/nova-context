@@ -65,6 +65,51 @@ export const es: LandingCopy = {
       stop: "Detener",
     },
   },
+  figures: {
+    capture: {
+      title: "Banco de captura",
+      hint: "Mantén para hablar · pulsa el perno",
+      help: "Banco de captura. Mantén espacio para hablar, intro mueve el perno y escape vuelve al reposo.",
+      atRest: "Banco de captura en reposo",
+      keys: {
+        lit: "Lo que se te muestra y aún no se guarda",
+        edge: "El sello, que solo baja con el perno echado y tu voz",
+        dotted: "El margen local, que no abandona el banco",
+      },
+      caption:
+        "El cristal enseña lo que hay en pantalla y todavía no se guarda. El émbolo es tu voz. El perno tiene que estar echado, y tienes que haber hablado, para que el sello baje y la ficha entre en la bandeja. El vial de atrás no enlaza con el cable: ese margen se queda en el banco.",
+      readouts: {
+        rest: "en reposo · nada guardado",
+        seen: "visto · todavía no se guarda",
+        said: "dicho · pendiente de tu confirmación",
+        bolted: "perno echado · aún no has hablado",
+        stamping: "el sello baja · solo porque confirmaste",
+        sealed: "sellado · el momento entra en el proyecto",
+      },
+    },
+    lock: {
+      title: "Caja de salida",
+      hint: "Abre el cajón · mete la llave",
+      help: "Caja de salida. Flecha abajo abre el cajón del proyecto, intro mete o saca la llave, escape vuelve al reposo.",
+      atRest: "Caja de salida en reposo",
+      exit: "SALIDA",
+      keys: {
+        lit: "La ficha que puede salir",
+        edge: "El pestillo, que solo cede con la llave",
+        dotted: "El cajón del proyecto, cuando se asoma",
+      },
+      caption:
+        "Tres cajones: bandeja, proyecto y archivo. El del medio se asoma para enseñar el momento y no abre la salida. La llave entra en la tapa; entonces el pestillo se retira, la trampilla baja y la ficha puede salir. Antes de eso, no.",
+      readouts: {
+        rest: "cerrado · nada sale",
+        peek: "el proyecto se asoma · la salida sigue cerrada",
+        turned: "llave metida · el pestillo cede",
+        clear: "pestillo retirado · la salida está franca",
+        opening: "la trampilla abre · la ficha empieza a salir",
+        out: "la acción sale · porque echaste la llave",
+      },
+    },
+  },
   how: {
     title: "Un gesto, y el momento todavía no está guardado",
     body: "Nova permanece invisible hasta que lo invocas. Te enseña lo que ve antes de almacenar nada. Tú hablas, y tus palabras se conservan tal cual: la interpretación se puede corregir, lo que dijiste no se reescribe. Nada entra en un proyecto hasta que confirmas. Si descartas, el gesto se borra por completo.",

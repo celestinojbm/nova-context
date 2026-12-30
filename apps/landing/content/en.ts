@@ -63,6 +63,51 @@ export const en: LandingCopy = {
       stop: "Stop",
     },
   },
+  figures: {
+    capture: {
+      title: "Capture bench",
+      hint: "Hold to speak · press the bolt",
+      help: "Capture bench. Hold space to speak, enter moves the bolt, and escape returns it to rest.",
+      atRest: "Capture bench at rest",
+      keys: {
+        lit: "What you are shown and is not saved yet",
+        edge: "The seal, which only comes down with the bolt shut and your voice",
+        dotted: "The local margin, which never leaves the bench",
+      },
+      caption:
+        "The glass shows what is on screen and is not saved yet. The plunger is your voice. The bolt has to be shut, and you have to have spoken, for the seal to come down and the card to enter the tray. The vial at the back does not join the cable: that margin stays on the bench.",
+      readouts: {
+        rest: "at rest · nothing saved",
+        seen: "seen · not saved yet",
+        said: "said · waiting for you to confirm",
+        bolted: "bolt shut · you have not spoken yet",
+        stamping: "the seal comes down · only because you confirmed",
+        sealed: "sealed · the moment enters the project",
+      },
+    },
+    lock: {
+      title: "Way-out box",
+      hint: "Open the drawer · put in the key",
+      help: "Way-out box. Down arrow opens the project drawer, enter puts the key in or takes it out, escape returns it to rest.",
+      atRest: "Way-out box at rest",
+      exit: "EXIT",
+      keys: {
+        lit: "The card that can leave",
+        edge: "The latch, which only gives way to the key",
+        dotted: "The project drawer, when it looks out",
+      },
+      caption:
+        "Three drawers: tray, project, and archive. The middle one looks out to show the moment and does not open the way out. The key goes into the lid; then the latch draws back, the hatch drops, and the card can leave. Before that, it cannot.",
+      readouts: {
+        rest: "shut · nothing leaves",
+        peek: "the project looks out · the way out stays shut",
+        turned: "key in · the latch gives way",
+        clear: "latch drawn back · the way out is clear",
+        opening: "the hatch opens · the card starts to leave",
+        out: "the action leaves · because you turned the key",
+      },
+    },
+  },
   how: {
     title: "One gesture, and the moment is not saved yet",
     body: "Nova stays invisible until you invoke it. It shows you what it sees before storing anything. You speak, and your words are kept as you said them: the interpretation can be corrected, what you said is not rewritten. Nothing enters a project until you confirm. If you discard, the gesture is erased completely.",

@@ -4,10 +4,13 @@ import { ART, LABEL, type LockVisual } from "./geometry";
 
 export function LockDrawing({
   visual,
+  exit,
   onDrawer,
   onKey,
 }: {
   visual: LockVisual;
+  /** The word on the way out. */
+  exit: string;
   onDrawer?: () => void;
   onKey?: () => void;
 }) {
@@ -92,7 +95,7 @@ export function LockDrawing({
         <Line d={ART.bowHole} tone="mid" />
       </g>
       <FaceText transform={LABEL} size={3} tone="mid">
-        SALIDA
+        {exit}
       </FaceText>
     </>
   );
