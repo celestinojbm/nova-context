@@ -176,6 +176,18 @@ button.danger {
   color: var(--danger);
 }
 
+.frozen {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border: 1px solid #6366f1;
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
 .onboarding {
   display: flex;
   flex-direction: column;

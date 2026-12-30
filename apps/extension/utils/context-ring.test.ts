@@ -861,11 +861,10 @@ describe("clock", () => {
   });
 });
 
-describe("unwired", () => {
-  it("is not imported by the live session, the panel, or the manifest", () => {
+describe("wiring", () => {
+  it("is not imported by the panel, the background or the manifest", () => {
     const root = resolve(import.meta.dirname, "..");
     const files = [
-      "utils/live.ts",
       "entrypoints/background.ts",
       "entrypoints/sidepanel/App.tsx",
       "entrypoints/sidepanel/LivePanel.tsx",

@@ -2,9 +2,10 @@
  * Lifecycle of a Live Context session (docs/CONTEXT_BUFFER.md §2, §5, §6).
  *
  * Pure state machine. It does not touch chrome.*, tabCapture, the side
- * panel, the network, or the wall clock: the clock is injected. Nothing
- * imports it. The live session that ships today (utils/live.ts) is
- * unchanged. This is the companion of context-ring.ts (PR #57): the ring
+ * panel, the network, or the wall clock: the clock is injected. The state
+ * machine does not drive the live session (utils/live.ts), which only uses
+ * purgeReasonFor() behind the LIVE_FREEZE_AND_SUMMARY flag (utils/flags.ts).
+ * This is the companion of context-ring.ts (PR #57): the ring
  * holds the data, this module decides when a session starts, when it must
  * warn, and when it must stop.
  *

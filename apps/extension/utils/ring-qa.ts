@@ -17,8 +17,9 @@ import { sniffImageMime, type PromotionSlice } from "./ring-promotion.js";
  * clock, no model call: the caller passes the ring's promote() copy of the
  * frozen buffer and the question, and gets back either the request body for
  * the existing `POST /v1/live/answers` (liveAnswerRequestSchema, unchanged)
- * plus the citations that body refers to, or an explicit refusal. Nothing
- * imports it yet; utils/live.ts keeps asking from LiveBuffer.
+ * plus the citations that body refers to, or an explicit refusal. Live
+ * Mode calls it only behind the LIVE_FREEZE_AND_SUMMARY flag
+ * (utils/flags.ts, off by default).
  *
  * Selection. The question is reduced to content terms (lower-case, accents
  * stripped, English and Spanish stop words dropped). A transcript segment is

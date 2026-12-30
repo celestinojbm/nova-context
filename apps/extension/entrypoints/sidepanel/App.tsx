@@ -42,6 +42,10 @@ import {
   type PendingCapture,
 } from "../../utils/pending-capture.js";
 import { LivePanel } from "./LivePanel.js";
+import { SavedSummaries, SessionSummaryCard } from "./SessionSummary.js";
+import { LIVE_FREEZE_AND_SUMMARY } from "../../utils/flags.js";
+import type { LiveSessionSummary } from "../../utils/live-session-summary.js";
+import { clearSummaryRecords } from "../../utils/session-summaries.js";
 import { UnsavedMoments } from "./UnsavedMoments.js";
 import type { UnsavedMoment } from "../../utils/unsaved-moment.js";
 import type { LiveTalkPhase } from "../../utils/live-talk.js";
@@ -70,6 +74,9 @@ export function App() {
   const onScreen = useRef<CaptureDraft | null>(null);
   onScreen.current = draft;
   const [unsaved, setUnsaved] = useState<UnsavedMoment[]>([]);
+  // Both only ever change with LIVE_FREEZE_AND_SUMMARY on.
+  const [summary, setSummary] = useState<LiveSessionSummary | null>(null);
+  const [summariesVersion, setSummariesVersion] = useState(0);
   const [projects, setProjects] = useState<Array<{ id: string; name: string }>>([]);
   const [suggestion, setSuggestion] = useState<ProjectSuggestion | null>(null);
   const [settings, setSettings] = useState<ExtensionSettings | null>(null);
@@ -102,6 +109,7 @@ export function App() {
         void hasValidConsent().then((valid) => {
           setConsented(valid);
           if (valid) return;
+          if (LIVE_FREEZE_AND_SUMMARY) void clearSummaryRecords();
           forgetUnsaved();
           setState("idle");
         });
@@ -246,6 +254,7 @@ export function App() {
   function forgetUnsaved() {
     discardPending();
     setUnsaved([]);
+    setSummary(null);
   }
 
   async function onSubmit() {
@@ -355,6 +364,7 @@ export function App() {
             onClick={() => {
               setError(null);
               setSuccess(null);
+              setSummary(null);
               setState("live");
             }}
           >
@@ -368,7 +378,9 @@ export function App() {
         <LivePanel
           settings={settings}
           onUnsaved={(moment) => setUnsaved((prev) => [...prev, moment])}
-          onExit={(message) => {
+          onForget={(keys) => setUnsaved((prev) => prev.filter((m) => !keys.includes(m.key)))}
+          onExit={(message, ended) => {
+            setSummary(ended ?? null);
             setSuccess(message);
             setState("idle");
           }}
@@ -387,6 +399,18 @@ export function App() {
       )}
 
       {state === "live" && success && <div className="success" role="status">{success}</div>}
+
+      {state === "idle" && summary && settings && (
+        <SessionSummaryCard
+          summary={summary}
+          settings={settings}
+          onSaved={() => setSummariesVersion((n) => n + 1)}
+          onClose={() => setSummary(null)}
+        />
+      )}
+      {LIVE_FREEZE_AND_SUMMARY && state === "idle" && settings && (
+        <SavedSummaries settings={settings} version={summariesVersion} />
+      )}
 
       {state === "capturing" && <div role="status">Capturing the visible tab…</div>}
 

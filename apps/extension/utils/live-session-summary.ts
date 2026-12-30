@@ -3,9 +3,9 @@
  * docs/CONTEXT_BUFFER.md §5, §6; docs/PRODUCT_VISION.md, Live Context).
  *
  * Pure and deterministic. It does not touch chrome.*, the side panel, the
- * network, timers, or the wall clock. Nothing imports it. The live session
- * that ships today (utils/live.ts) still tears down and discards the buffer
- * with no summary; that path is unchanged.
+ * network, timers, or the wall clock. The side panel shows it only behind
+ * the LIVE_FREEZE_AND_SUMMARY flag (utils/flags.ts, off by default); with
+ * the flag off an ended session is discarded with no summary.
  *
  * When it runs. After an explicit end (button or the 30-minute cap) the
  * caller has already torn capture down and purged the ring. This module
@@ -24,7 +24,8 @@
  * record of the aggregates only when the user confirms. It does not build
  * a Context Moment request: `liveSessionMetaSchema` requires the Q&A text
  * this summary refuses to retain, and inventing a new endpoint or schema
- * is out of scope. Wiring persistence is a later change.
+ * is out of scope. utils/session-summaries.ts keeps the confirmed record in
+ * extension storage.
  *
  * Strings. Page fields are trimmed, repaired if they contain a lone UTF-16
  * surrogate, cut without splitting a surrogate pair, and copied with
