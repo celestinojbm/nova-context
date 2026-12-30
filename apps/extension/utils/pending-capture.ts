@@ -1,3 +1,4 @@
+import { isStricter, type CaptureMode } from "@nova/context-engine";
 import type { CaptureDraft } from "./capture.js";
 
 /**
@@ -41,6 +42,30 @@ export function readyToSend(p: PendingCapture): PendingCapture {
     ...p,
     key: changed ? crypto.randomUUID() : p.key,
     sent: { intent: p.intent, projectId: p.projectId },
+  };
+}
+
+/**
+ * The Screenshots setting became stricter with this capture still unsaved: its
+ * image is blurred or dropped before it is shown again or sent. If an attempt
+ * was already made it gets a new key, or Nova would answer with the capture
+ * that has the image. Returns the same object when there is nothing to do.
+ */
+export async function complyWithMode(
+  p: PendingCapture,
+  mode: CaptureMode,
+  blur: (dataUrl: string) => Promise<string>,
+): Promise<PendingCapture> {
+  const image = p.draft.screenshotDataUrl;
+  if (!image || !isStricter(mode, p.draft.captureMode ?? "full")) return p;
+  return {
+    ...p,
+    key: p.sent ? crypto.randomUUID() : p.key,
+    draft: {
+      ...p.draft,
+      captureMode: mode,
+      screenshotDataUrl: mode === "blurred" ? await blur(image).catch(() => null) : null,
+    },
   };
 }
 

@@ -88,10 +88,13 @@ function stubImagePipeline() {
     },
   );
   vi.stubGlobal("document", {
-    createElement: () => ({
-      getContext: () => ({ drawImage: () => {} }),
-      toDataURL: () => canvasSource,
-    }),
+    createElement: () => {
+      const context = { filter: "", drawImage: () => {} };
+      return {
+        getContext: () => context,
+        toDataURL: () => canvasSource + (context.filter ? "+blurred" : ""),
+      };
+    },
   });
 }
 let canvasSource = "";
@@ -124,6 +127,35 @@ describe("LiveSession tab scope", () => {
 
   const frames = () => session.state()!.frames;
   const nextFrameTick = () => vi.advanceTimersByTimeAsync(5_000);
+
+  it("a stricter privacy setting applies at once, also to what was already buffered", async () => {
+    await session.start();
+    session.setCaptureMode("blurred");
+    expect(frames()).toBe(0);
+    await session.ask(settings, "what is on screen?");
+    expect(sent.at(-1)).toEqual(["data:image/jpeg;base64,tab1+blurred"]);
+
+    session.setCaptureMode("text_only");
+    await nextFrameTick();
+    await session.ask(settings, "and now?");
+    expect(sent.at(-1)).toEqual([]);
+    expect(session.buildSaveRequest("", null).payload?.screenshot_data_url).toBeUndefined();
+    expect(session.state()!.texts).toBe(1);
+  });
+
+  it("a frame taken under the old setting does not slip in after the change", async () => {
+    await session.start();
+    browser.duringCapture = () => session.setCaptureMode("blurred");
+    await nextFrameTick();
+    expect(frames()).toBe(0);
+  });
+
+  it("a looser setting keeps what there is", async () => {
+    session.setCaptureMode("blurred");
+    await session.start();
+    session.setCaptureMode("full");
+    expect(frames()).toBe(1);
+  });
 
   it("never samples another tab, and resumes on return", async () => {
     expect(await session.start()).toBe(true);

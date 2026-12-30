@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { buildIntentInput, type ProjectSuggestion } from "@nova/schema";
 import { CAPTURE_MODES, type CaptureMode } from "@nova/context-engine";
 import {
+  changedSettings,
   disconnect,
   fetchProjects,
   loadSettings,
@@ -18,7 +19,10 @@ import { acceptConsent, hasValidConsent, resetConsent } from "../../utils/consen
 import { Connect } from "./Connect.js";
 import { Onboarding } from "./Onboarding.js";
 import {
+  CAPTURE_MAX_WIDTH,
+  CAPTURE_QUALITY,
   captureActiveTab,
+  downscaleDataUrl,
   toCreateMomentRequest,
   type CaptureDraft,
 } from "../../utils/capture.js";
@@ -30,6 +34,7 @@ import {
 } from "../../utils/capture-shortcut.js";
 import {
   clearPending,
+  complyWithMode,
   keepPending,
   loadPending,
   newPending,
@@ -38,12 +43,17 @@ import {
   type PendingCapture,
 } from "../../utils/pending-capture.js";
 import { LivePanel } from "./LivePanel.js";
+import { UnsavedMoments } from "./UnsavedMoments.js";
+import type { UnsavedMoment } from "../../utils/unsaved-moment.js";
 import { PushToTalkRecorder } from "../../utils/voice.js";
 
 // M1 side-panel state machine (docs/BUILD_PLAN.md §6):
 // idle → capturing → confirm-card ↔ listening → (submit) → idle.
 // Live mode arrives in M3.
 type PanelState = "idle" | "capturing" | "confirm" | "submitting" | "live";
+
+const blurImage = (dataUrl: string) =>
+  downscaleDataUrl(dataUrl, CAPTURE_MAX_WIDTH, CAPTURE_QUALITY, true);
 
 export function App() {
   const [state, setState] = useState<PanelState>("idle");
@@ -59,6 +69,7 @@ export function App() {
   // cancelled or saved meanwhile, it must not land in the next.
   const onScreen = useRef<CaptureDraft | null>(null);
   onScreen.current = draft;
+  const [unsaved, setUnsaved] = useState<UnsavedMoment[]>([]);
   const [projects, setProjects] = useState<Array<{ id: string; name: string }>>([]);
   const [suggestion, setSuggestion] = useState<ProjectSuggestion | null>(null);
   const [settings, setSettings] = useState<ExtensionSettings | null>(null);
@@ -77,22 +88,31 @@ export function App() {
   useEffect(() => {
     void loadSettings().then((s) => {
       setSettings(s);
-      if (s.deviceToken) {
-        void fetchProjects(s).then(setProjects).catch(() => setProjects([]));
-        trackEvent(s, "extension_opened");
-      }
+      trackEvent(s, "extension_opened");
     });
     void hasValidConsent().then(setConsented);
-    // authFetch clears the stored token on any 401; reflect that here so
-    // every surface converges on the Connect screen when a session dies.
+    // Every window has its own panel and storage is what they share: a privacy
+    // setting, the consent or the account changed in one applies in all. Also,
+    // authFetch clears the stored token on any 401; reflect that here so every
+    // surface converges on the Connect screen when a session dies.
     const onStorage = (
       changes: Record<string, chrome.storage.StorageChange>,
       area: string,
     ) => {
-      if (area !== "local" || !("deviceToken" in changes)) return;
-      const next = (changes.deviceToken?.newValue as string | undefined) ?? "";
-      setSettings((prev) => (prev ? { ...prev, deviceToken: next } : prev));
-      if (!next) {
+      if (area !== "local") return;
+      if ("consent" in changes) {
+        void hasValidConsent().then((valid) => {
+          setConsented(valid);
+          if (valid) return;
+          forgetUnsaved();
+          setState("idle");
+        });
+      }
+      const changed = changedSettings(changes);
+      if (!changed) return;
+      setSettings((prev) => (prev ? { ...prev, ...changed } : prev));
+      if (changed.deviceToken) setSessionNotice(null);
+      if (changed.deviceToken === "") {
         // An unsaved capture waits on its card and shows again on reconnect.
         setState((prev) => (prev === "confirm" || prev === "submitting" ? "confirm" : "idle"));
         setError(null);
@@ -106,6 +126,21 @@ export function App() {
       recorder.release();
     };
   }, []);
+
+  const account = settings?.deviceToken ? `${settings.apiUrl} ${settings.deviceToken}` : null;
+  useEffect(() => {
+    setProjects([]);
+    if (!account || !settings) return;
+    let current = true;
+    void fetchProjects(settings)
+      .then((list) => current && setProjects(list))
+      .catch(() => undefined);
+    return () => {
+      current = false;
+    };
+    // Only who is connected, and where, changes the list.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [account]);
 
   useEffect(() => {
     void assignedCaptureShortcut().then(setShortcutKey);
@@ -127,6 +162,21 @@ export function App() {
   useEffect(() => {
     if (pending) void keepPending(pending);
   }, [pending]);
+
+  // Screenshots set to blur or text only with a capture on screen: its image
+  // follows. onSubmit makes sure of it before sending.
+  const mode = settings?.captureMode;
+  useEffect(() => {
+    if (!pending || !mode) return;
+    void complyWithMode(pending, mode, blurImage).then((next) => {
+      if (next === pending) return;
+      setPending((prev) =>
+        prev?.draft === pending.draft ? { ...prev, key: next.key, draft: next.draft } : prev,
+      );
+    });
+    // Only the image and the setting matter here, not the note being typed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft, mode]);
 
   // A notice about the shortcut is about the current screen; it goes with it.
   useEffect(() => setShortcutNotice(null), [state]);
@@ -155,7 +205,7 @@ export function App() {
     trackEvent(settings, "instant_capture_started", { via: request ? "shortcut" : "button" });
     try {
       const captured = await captureActiveTab(settings.captureMode, request?.tabId);
-      setPending(newPending(captured));
+      setPending(newPending({ ...captured, captureMode: settings.captureMode }));
       setState("confirm");
     } catch (err) {
       setError((err as Error).message);
@@ -222,11 +272,17 @@ export function App() {
     void clearPending();
   }
 
+  /** Leave nothing for whoever comes next: captures and moments not saved. */
+  function forgetUnsaved() {
+    discardPending();
+    setUnsaved([]);
+  }
+
   async function onSubmit() {
     if (!pending || !settings) return;
     setState("submitting");
     setError(null);
-    const sending = readyToSend(pending);
+    const sending = readyToSend(await complyWithMode(pending, settings.captureMode, blurImage));
     setPending(sending);
     try {
       // Kept before it is sent: if the panel closes now, the retry carries the
@@ -264,21 +320,16 @@ export function App() {
   async function onSettingsChange(next: ExtensionSettings) {
     setSettings(next);
     await saveSettings(next);
-    if (next.deviceToken) {
-      setSessionNotice(null);
-      void fetchProjects(next).then(setProjects).catch(() => setProjects([]));
-    }
+    if (next.deviceToken) setSessionNotice(null);
   }
 
   async function onDisconnect() {
     if (!settings) return;
     await disconnect(settings);
     setSettings({ ...settings, deviceToken: "", accountEmail: "" });
-    setProjects([]);
     setSessionNotice(null);
-    // Signing out on purpose is not a lost session: leave nothing for whoever
-    // connects next.
-    discardPending();
+    // Signing out on purpose is not a lost session.
+    forgetUnsaved();
     setState("idle");
   }
 
@@ -348,12 +399,26 @@ export function App() {
       {state === "live" && settings && (
         <LivePanel
           settings={settings}
+          onUnsaved={(moment) => setUnsaved((prev) => [...prev, moment])}
           onExit={(message) => {
             setSuccess(message);
             setState("idle");
           }}
         />
       )}
+
+      {settings && (state === "idle" || state === "live") && (
+        <UnsavedMoments
+          moments={unsaved}
+          settings={settings}
+          onDone={(key, saved) => {
+            setUnsaved((prev) => prev.filter((m) => m.key !== key));
+            setSuccess(saved);
+          }}
+        />
+      )}
+
+      {state === "live" && success && <div className="success">{success}</div>}
 
       {state === "capturing" && <div>Capturing the visible tab…</div>}
 
@@ -488,7 +553,7 @@ export function App() {
             <button
               onClick={() => {
                 trackEvent(settings, "consent_reset");
-                discardPending();
+                forgetUnsaved();
                 setState("idle");
                 void resetConsent().then(() => setConsented(false));
               }}

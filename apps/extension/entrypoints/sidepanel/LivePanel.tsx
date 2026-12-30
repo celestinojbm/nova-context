@@ -4,12 +4,12 @@ import type { LiveSessionState, SurfaceLostReason } from "../../utils/live.js";
 import { LiveSession } from "../../utils/live.js";
 import {
   fetchProjects,
-  postMoment,
   trackEvent,
   transcribeAudio,
   type ExtensionSettings,
 } from "../../utils/api.js";
 import { LiveTalk, routeTranscript, type LiveTalkPhase } from "../../utils/live-talk.js";
+import { newUnsaved, sendUnsaved, type UnsavedMoment } from "../../utils/unsaved-moment.js";
 import { PushToTalkRecorder } from "../../utils/voice.js";
 
 /**
@@ -27,9 +27,13 @@ const SURFACE_LOST_MESSAGE: Record<SurfaceLostReason, string> = {
 
 export function LivePanel({
   settings,
+  onUnsaved,
   onExit,
 }: {
   settings: ExtensionSettings;
+  /** A moment the user asked to save and Nova has not confirmed. The app keeps
+   * it: this panel, and the buffer it came from, may be gone by then. */
+  onUnsaved: (moment: UnsavedMoment) => void;
   onExit: (message: string | null) => void;
 }) {
   const sessionRef = useRef<LiveSession | null>(null);
@@ -37,6 +41,11 @@ export function LivePanel({
   const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const clearMessages = () => {
+    setNotice(null);
+    setProblem(null);
+  };
   const [projects, setProjects] = useState<Array<{ id: string; name: string }>>([]);
   const [projectId, setProjectId] = useState("");
   const [, forceTick] = useState(0);
@@ -51,7 +60,7 @@ export function LivePanel({
 
   useEffect(() => {
     const session = new LiveSession();
-    session.captureMode = settings.captureMode;
+    session.setCaptureMode(settings.captureMode);
     sessionRef.current = session;
     session.onUpdate = () => setState(session.state());
     session.onExpired = () => {
@@ -84,6 +93,10 @@ export function LivePanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => {
+    sessionRef.current?.setCaptureMode(settings.captureMode);
+  }, [settings.captureMode]);
+
   const talkRef = useRef<LiveTalk | null>(null);
   const [talkPhase, setTalkPhase] = useState<LiveTalkPhase>("idle");
   // The transcript arrives seconds after the press: it must meet the panel as
@@ -101,7 +114,7 @@ export function LivePanel({
       transcribe: async (clip) => (await transcribeAudio(settings, clip)).transcript,
       onPhase: setTalkPhase,
       onTranscript: (transcript) => onTranscriptRef.current(transcript),
-      onNotice: setNotice,
+      onNotice: setProblem,
     });
     talkRef.current = talk;
     // However the session ends, the panel unmounts: the mic closes with it.
@@ -113,7 +126,7 @@ export function LivePanel({
 
   function onTalkStart() {
     if (talkBlocked) return;
-    setNotice(null);
+    clearMessages();
     void talkRef.current?.press();
   }
 
@@ -127,15 +140,19 @@ export function LivePanel({
   async function saveMoment(note: string) {
     if (!session) return;
     setBusy(true);
-    setNotice(null);
+    clearMessages();
+    const moment = newUnsaved(
+      session.buildSaveRequest(note, projectId || null),
+      settings.captureMode,
+    );
     try {
-      const body = session.buildSaveRequest(note, projectId || null);
-      const created = await postMoment(settings, body);
+      const created = await sendUnsaved(settings, moment);
       setNotice(
         `Moment saved${created.task ? ` — task “${created.task.title}” created` : ""}. Session continues.`,
       );
     } catch (err) {
-      setNotice(`Save failed: ${(err as Error).message}`);
+      onUnsaved(moment);
+      setProblem(`Not saved yet: ${(err as Error).message}`);
     } finally {
       setBusy(false);
     }
@@ -155,12 +172,12 @@ export function LivePanel({
       return;
     }
     setBusy(true);
-    setNotice(null);
+    clearMessages();
     try {
       await session.ask(settings, text);
       setState(session.state());
     } catch (err) {
-      setNotice((err as Error).message);
+      setProblem((err as Error).message);
       // Not answered: give it back to retry, unless the box is in use again.
       setQuestion((current) => (current.trim() ? current : text));
     } finally {
@@ -170,11 +187,11 @@ export function LivePanel({
 
   async function onRate(answerId: string, rating: LiveAnswerRating) {
     if (!session) return;
-    setNotice(null);
+    clearMessages();
     try {
       await session.rate(settings, answerId, rating);
     } catch (err) {
-      setNotice((err as Error).message);
+      setProblem((err as Error).message);
     }
   }
 
@@ -299,6 +316,7 @@ export function LivePanel({
         </button>
       </div>
       {notice && <div className="success">{notice}</div>}
+      {problem && <div className="error">{problem}</div>}
       <div className="disclosure">
         The live buffer stays on this device and is destroyed when the session
         ends. Questions send a small redacted slice (recent frames + visible

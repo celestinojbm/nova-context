@@ -54,6 +54,13 @@ function stripTextOnly(value: unknown): unknown {
   return value;
 }
 
+const STRICTNESS: Record<CaptureMode, number> = { full: 0, blurred: 1, text_only: 2 };
+
+/** An image taken under `taken` no longer complies once `now` applies. */
+export function isStricter(now: CaptureMode, taken: CaptureMode): boolean {
+  return STRICTNESS[now] > STRICTNESS[taken];
+}
+
 /** Whether frame sampling should run at all in live sessions. */
 export function framesAllowed(mode: CaptureMode): boolean {
   return mode !== "text_only";
