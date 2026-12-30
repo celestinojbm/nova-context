@@ -1,14 +1,15 @@
+import type { LockFigureCopy } from "@/content/types";
 import { Plate } from "../../iso/marks";
+import { plate } from "../plate";
 import { LockDrawing } from "./drawing";
-import { HEIGHT, LOCK_CAPTION, LOCK_KEYS, REST_LOCK_VISUAL, WIDTH } from "./geometry";
-import { REST_LOCK_READOUT } from "./model";
+import { HEIGHT, REST_LOCK_VISUAL, WIDTH } from "./geometry";
 
-export function LockPoster() {
+export function LockPoster({ copy }: { copy: LockFigureCopy }) {
   return (
     <div className="iso">
-      <Plate fig="Fig 2" title="Caja de salida" hint="Abre el cajón · mete la llave" readout={REST_LOCK_READOUT} keys={LOCK_KEYS} caption={LOCK_CAPTION}>
-        <svg className="iso-svg" viewBox={`0 0 ${WIDTH} ${HEIGHT}`} role="img" aria-label="Caja de salida en reposo" focusable="false">
-          <LockDrawing visual={REST_LOCK_VISUAL} />
+      <Plate {...plate(copy, "Fig 2")}>
+        <svg className="iso-svg" viewBox={`0 0 ${WIDTH} ${HEIGHT}`} role="img" aria-label={copy.atRest} focusable="false">
+          <LockDrawing visual={REST_LOCK_VISUAL} exit={copy.exit} />
         </svg>
       </Plate>
     </div>

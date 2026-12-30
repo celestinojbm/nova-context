@@ -15,7 +15,9 @@
     "NOVA_LIVE_MODEL",
     "NOVA_ANALYTICS",
     "NOVA_API_URL",
-    "NOVA_PUBLIC_API_URL"
+    "NOVA_PUBLIC_API_URL",
+    "LANDING_URL",
+    "VERCEL_PROJECT_PRODUCTION_URL"
   ],
   "tasks": {
     "build": {

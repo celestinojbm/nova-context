@@ -9,6 +9,7 @@ import {
   MESSAGE_UNREADABLE,
   SHEET_ORIGIN,
   handleContactPost,
+  keepTyped,
   submitLandingContact,
 } from "./sheets-contact.ts";
 
@@ -198,3 +199,20 @@ describe("POST /api/contact", () => {
 function requestWith(fields: Record<string, string>): Request {
   return new Request("https://landing.test/api/contact", { method: "POST", body: form(fields) });
 }
+
+describe("formulario de la portada", () => {
+  it("devuelve el correo tecleado cuando no se guardó", () => {
+    const typed = form({ email: "ana@sin-dominio" });
+    assert.equal(keepTyped({ status: "invalid", message: MESSAGE_INVALID }, typed).email, "ana@sin-dominio");
+    assert.equal(keepTyped({ status: "error", message: MESSAGE_ERROR }, typed).email, "ana@sin-dominio");
+  });
+
+  it("queda vacío cuando se guardó", () => {
+    assert.equal(keepTyped({ status: "ok", message: MESSAGE_OK }, form({ email: "ana@example.com" })).email, undefined);
+  });
+
+  it("no devuelve un texto sin límite", () => {
+    const long = keepTyped({ status: "invalid", message: MESSAGE_TOO_LONG }, form({ email: "a".repeat(9000) }));
+    assert.equal(long.email?.length, 254);
+  });
+});

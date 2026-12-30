@@ -292,12 +292,3 @@ export const HITS = {
   cap: iso([MIC_X, MIC_Y, CAP_Z + 4], P),
   bolt: iso([239, 94, 16], P),
 };
-
-export const CAPTURE_KEYS = [
-  { mark: "lit" as const, label: "Lo que se te muestra y aún no se guarda" },
-  { mark: "edge" as const, label: "El sello, que solo baja con el perno echado y tu voz" },
-  { mark: "dotted" as const, label: "El margen local, que no abandona el banco" },
-];
-
-export const CAPTION =
-  "El cristal enseña lo que hay en pantalla y todavía no se guarda. El émbolo es tu voz. El perno tiene que estar echado, y tienes que haber hablado, para que el sello baje y la ficha entre en la bandeja. El vial de atrás no enlaza con el cable: ese margen se queda en el banco.";
