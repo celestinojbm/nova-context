@@ -2,9 +2,9 @@
  * Freeze cycle for Live Context invocation (docs/CONTEXT_BUFFER.md §5).
  *
  * Pure and deterministic. It does not touch chrome.*, the side panel, the
- * network, timers, or the wall clock: every method takes `now`. Nothing
- * imports it. The live session that ships today (utils/live.ts) is
- * unchanged. context-ring.ts is unchanged: promote() still copies the
+ * network, timers, or the wall clock: every method takes `now`. The live
+ * session holds one only behind the LIVE_FREEZE_AND_SUMMARY flag
+ * (utils/flags.ts, off by default). context-ring.ts promote() copies the
  * current window and leaves the ring running; this holder is what keeps
  * that copy stable while the ring keeps writing.
  *

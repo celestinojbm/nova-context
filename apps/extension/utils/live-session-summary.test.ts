@@ -525,8 +525,8 @@ describe("purity", () => {
   });
 });
 
-describe("unwired", () => {
-  it("is not imported by the live session, the panel, the background or the manifest", () => {
+describe("wiring", () => {
+  it("is imported only by the flag-gated wiring, and adds no permission", () => {
     const root = resolve(import.meta.dirname, "..");
     const files: string[] = [];
     const walk = (dir: string): void => {
@@ -544,9 +544,18 @@ describe("unwired", () => {
       }
       return readFileSync(path, "utf8").includes("live-session-summary");
     });
-    expect(wired).toEqual([]);
+    const importers = wired
+      .filter((path) => !path.endsWith(".test.ts"))
+      .map((path) => path.slice(root.length + 1))
+      .sort();
+    expect(importers).toEqual([
+      "entrypoints/sidepanel/App.tsx",
+      "entrypoints/sidepanel/LivePanel.tsx",
+      "entrypoints/sidepanel/SessionSummary.tsx",
+      "utils/live.ts",
+      "utils/session-summaries.ts",
+    ]);
     const manifest = readFileSync(resolve(root, "wxt.config.ts"), "utf8");
     expect(manifest).not.toContain("tabCapture");
-    expect(readFileSync(resolve(root, "utils/live.ts"), "utf8")).not.toContain("live-session-summary");
   });
 });

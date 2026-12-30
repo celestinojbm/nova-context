@@ -2,9 +2,10 @@
  * Circular ring for Live Context Mode (docs/CONTEXT_BUFFER.md §3–§5).
  *
  * Pure data structure. It does not touch chrome.*, the side panel, the
- * network, or the clock: every method takes `now`. Nothing imports it.
- * The live session that ships today (utils/live.ts) keeps using LiveBuffer
- * — a 90s / 12-frame DOM-text buffer sampled every 5s. This ring is the
+ * network, or the clock: every method takes `now`. By default the live
+ * session (utils/live.ts) uses only LiveBuffer — a 90s / 12-frame DOM-text
+ * buffer sampled every 5s; behind the LIVE_FREEZE_AND_SUMMARY flag
+ * (utils/flags.ts) it also feeds this ring. This ring is the
  * bounded cut that buffer is not: 60 one-second buckets, transcript
  * segments with their own timestamps, a 30-minute hard stop, and a
  * promote() copy for "save this".

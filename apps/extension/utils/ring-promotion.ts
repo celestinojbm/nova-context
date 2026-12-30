@@ -16,8 +16,9 @@ import type { PromotedContext, PromotedFrame, TranscriptSegment } from "./contex
  * Pure, like the ring. No chrome.*, no fetch, no clock: the caller passes
  * the ring's promote() copy, the slice the user picked, and the wall-clock
  * time the session started (the ring runs on a monotonic session clock,
- * the API stores ISO datetimes). Nothing imports it yet; utils/live.ts keeps
- * building its save request from LiveBuffer.
+ * the API stores ISO datetimes). Live Mode calls
+ * it only behind the LIVE_FREEZE_AND_SUMMARY flag (utils/flags.ts, off by
+ * default).
  *
  * Fail closed. A purged ring, a slice outside the promoted window, an empty
  * slice, a request without explicit confirmation, or a slice whose text does

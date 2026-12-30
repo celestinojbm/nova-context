@@ -565,10 +565,10 @@ describe("purity", () => {
   });
 });
 
-describe("unwired", () => {
+describe("wiring", () => {
   const root = resolve(import.meta.dirname, "..");
 
-  it("is not imported by the live session, the panel, or the manifest", () => {
+  it("is reached only through live-invocation.ts, not by the session, panel or manifest", () => {
     const files = [
       "utils/live.ts",
       "entrypoints/background.ts",

@@ -2,6 +2,7 @@ import { framesAllowed, isStricter, LiveBuffer, type CaptureMode } from "@nova/c
 import {
   LIVE_LIMITS,
   type LiveAnswerRating,
+  type LiveAnswerRequest,
   type LiveAnswerResult,
   type LiveQaExchange,
 } from "@nova/schema";
@@ -15,6 +16,11 @@ import {
   type PageContext,
 } from "./capture.js";
 import { authFetch, type ExtensionSettings } from "./api.js";
+import type { PurgeReason } from "./context-ring.js";
+import { LIVE_FREEZE_AND_SUMMARY } from "./flags.js";
+import { LiveInvocation } from "./live-invocation.js";
+import { buildLiveSessionSummary, type LiveSessionSummary } from "./live-session-summary.js";
+import { purgeReasonFor } from "./live-session.js";
 
 /**
  * Live Context Session controller (M3). Explicit lifecycle: the user starts
@@ -25,6 +31,10 @@ import { authFetch, type ExtensionSettings } from "./api.js";
  * Frame sampling uses chrome.tabs.captureVisibleTab (the safest available
  * API needing no new permissions); no continuous video capture, no audio, no
  * background recording.
+ *
+ * With LIVE_FREEZE_AND_SUMMARY on (utils/flags.ts), questions and "save this"
+ * read a frozen snapshot (utils/live-invocation.ts) and an explicit end
+ * returns a session summary. Off, none of that is created.
  */
 
 const FRAME_INTERVAL_MS = 5_000;
@@ -59,7 +69,19 @@ export interface LiveSessionState {
   qa: RatedQaExchange[];
   page: { url: string | null; title: string | null };
   lastError: string | null;
+  /** Only with the flag on: when the held snapshot was frozen, or null. */
+  frozenAt?: number | null;
 }
+
+export interface LiveSessionOptions {
+  /** Defaults to the build flag. */
+  freezeAndSummary?: boolean;
+  /** Monotonic ms for the ring. Defaults to performance.now(). */
+  clock?: () => number;
+}
+
+/** The ends the user is shown a summary for. */
+export type ExplicitEndReason = "manual" | "limit" | "panic";
 
 function originOf(url: string | undefined): string | null {
   return url && URL.canParse(url) ? new URL(url).origin : null;
@@ -82,9 +104,18 @@ export class LiveSession {
    * saved with moments, and neither should carry rating data. */
   private ratings = new WeakMap<LiveQaExchange, RatingEntry>();
   onUpdate: (() => void) | null = null;
-  onExpired: (() => void) | null = null;
+  onExpired: ((summary: LiveSessionSummary | null) => void) | null = null;
   onSurfaceLost: ((reason: SurfaceLostReason) => void) | null = null;
   private captureMode: CaptureMode = "full";
+  readonly freezeAndSummary: boolean;
+  private readonly clock: () => number;
+  private invocation: LiveInvocation | null = null;
+  private freezing: Promise<number | null> | null = null;
+
+  constructor(options: LiveSessionOptions = {}) {
+    this.freezeAndSummary = options.freezeAndSummary ?? LIVE_FREEZE_AND_SUMMARY;
+    this.clock = options.clock ?? (() => performance.now());
+  }
 
   /** Applies at once: frames already buffered under a looser setting go. */
   setCaptureMode(mode: CaptureMode): void {
@@ -92,6 +123,7 @@ export class LiveSession {
     this.captureMode = mode;
     if (!stricter) return;
     this.buffer?.dropFrames();
+    this.invocation?.dropFrames();
     this.onUpdate?.();
   }
 
@@ -120,6 +152,7 @@ export class LiveSession {
       }),
       page: { url: this.page?.url ?? null, title: this.page?.title ?? null },
       lastError: this.lastError,
+      ...(this.invocation ? { frozenAt: this.invocation.frozenAt } : {}),
     };
   }
 
@@ -134,6 +167,7 @@ export class LiveSession {
     this.origin = originOf(tab.url);
     const buffer = new LiveBuffer(Date.now());
     this.buffer = buffer;
+    this.invocation = this.freezeAndSummary ? new LiveInvocation(this.clock) : null;
     this.lastError = null;
     // Before the first samples, so nothing that happens during them is missed.
     this.unwatch = this.watchTab(tab.id, tab.windowId);
@@ -150,15 +184,36 @@ export class LiveSession {
     this.textTimer = setInterval(() => void this.sampleText(), TEXT_INTERVAL_MS);
     // Hard stop at the session cap — never runs longer, even if forgotten.
     this.expiryTimer = setTimeout(() => {
-      this.stop();
-      this.onExpired?.();
+      // Not inside the call below: `?.()` skips its arguments with no handler.
+      const summary = this.end("limit");
+      this.onExpired?.(summary);
     }, LIVE_LIMITS.sessionMaxMs);
     return true;
   }
 
+  /** An explicit end: stop(), then the summary of the purged session. Null
+   * with the flag off or with no session running. */
+  end(reason: ExplicitEndReason): LiveSessionSummary | null {
+    const invocation = this.invocation;
+    if (!invocation) {
+      this.stop();
+      return null;
+    }
+    const facts = invocation.facts();
+    const page = this.page ? { url: this.page.url, title: this.page.title } : null;
+    this.stop(purgeReasonFor(reason));
+    const built = buildLiveSessionSummary({
+      ...facts,
+      endReason: reason,
+      page,
+      bufferPurged: invocation.purged && this.buffer === null,
+    });
+    return built.ok ? built.summary : null;
+  }
+
   /** Ends the session and destroys the buffer. Only explicitly saved
    * moments (already POSTed) survive. */
-  stop(): void {
+  stop(reason: PurgeReason = "surface_close"): void {
     if (this.frameTimer) clearInterval(this.frameTimer);
     if (this.textTimer) clearInterval(this.textTimer);
     if (this.expiryTimer) clearTimeout(this.expiryTimer);
@@ -167,6 +222,8 @@ export class LiveSession {
     this.unwatch = null;
     this.buffer?.clear();
     this.buffer = null;
+    this.invocation?.end(reason);
+    this.invocation = null;
     this.tabId = null;
     this.page = null;
     this.origin = null;
@@ -273,6 +330,7 @@ export class LiveSession {
       if (this.buffer !== buffer) return false;
       if (isStricter(this.captureMode, mode)) return false; // changed meanwhile
       buffer.addFrame(small, Date.now());
+      this.invocation?.addFrame(small, { url: this.page?.url, title: this.page?.title });
       this.lastError = null;
       added = true;
     } catch {
@@ -314,19 +372,73 @@ export class LiveSession {
     return read;
   }
 
+  /**
+   * The user invoked Nova (flag on): freeze what is on screen now. A held
+   * snapshot stays as it is until dismiss(), a save or the end of the session.
+   * Resolves to the generation this call froze, or null if it froze nothing.
+   */
+  async invoke(): Promise<number | null> {
+    if (this.freezing) {
+      await this.freezing;
+      return null;
+    }
+    if (!this.invocation || this.invocation.held) return null;
+    this.freezing = this.freezeWithFreshFrame();
+    try {
+      return await this.freezing;
+    } finally {
+      this.freezing = null;
+    }
+  }
+
+  /** Release the snapshot (bytes zeroed). The session keeps buffering. */
+  dismiss(generation?: number): void {
+    if (!this.invocation) return;
+    this.invocation.release(generation);
+    this.onUpdate?.();
+  }
+
+  private async freezeWithFreshFrame(): Promise<number | null> {
+    const buffer = this.buffer;
+    await this.sampleFrame();
+    return this.buffer === buffer ? this.freezeNow() : null;
+  }
+
+  private freezeNow(): number | null {
+    if (!this.buffer || !this.invocation) return null;
+    const generation = this.invocation.freeze({
+      url: this.page?.url,
+      title: this.page?.title,
+      viewport: this.page?.viewport,
+      snippets: this.buffer.recentTextSnippets(),
+      latestText: this.buffer.saveSegment(Date.now()).textSnippets.at(-1) ?? "",
+    });
+    if (generation !== null) this.onUpdate?.();
+    return generation;
+  }
+
   /** Ask a question grounded in the current buffer. */
   async ask(settings: ExtensionSettings, question: string): Promise<LiveAnswerResult> {
     const buffer = this.buffer;
     if (!buffer) throw new Error("No active live session.");
-    // Fresh frame at question time so the answer sees "now".
-    await this.sampleFrame();
+    const invocation = this.invocation;
+    // Fresh frame at question time so the answer sees "now". With the flag on,
+    // "now" is the invocation: a held snapshot is not refreshed.
+    if (invocation) await this.invoke();
+    else await this.sampleFrame();
     if (this.buffer !== buffer) {
       throw new Error("The live session ended before the question was sent.");
     }
-    const res = await authFetch(settings, "/v1/live/answers", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
+    let body: LiveAnswerRequest;
+    if (invocation) {
+      const frozen = invocation.question(question, buffer.recentQa());
+      if (!frozen.ok) {
+        if (frozen.empty) this.dismiss();
+        throw new Error(frozen.message);
+      }
+      body = frozen.request;
+    } else {
+      body = {
         question,
         context: {
           url: this.page?.url ?? null,
@@ -336,7 +448,12 @@ export class LiveSession {
           recent_qa: buffer.recentQa(),
           session_started_at: new Date(buffer.startedAt).toISOString(),
         },
-      }),
+      };
+    }
+    const res = await authFetch(settings, "/v1/live/answers", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
     });
     if (res.status === 503) {
       throw new Error("Live Q&A is not enabled on the API (needs ANTHROPIC_API_KEY).");
@@ -351,6 +468,7 @@ export class LiveSession {
     // The session may have ended while the answer was on its way.
     if (this.buffer !== buffer) return answer;
     buffer.addQa(exchange);
+    invocation?.recordAnswer();
     // Older APIs send no answer_id: those answers simply cannot be rated.
     if (answer.answer_id) {
       this.ratings.set(exchange, {
@@ -392,9 +510,11 @@ export class LiveSession {
     }
   }
 
-  /** Build a Context Moment from the current segment ("save this"). */
+  /** Build a Context Moment from the current segment ("save this"). With the
+   * flag on, from the frozen snapshot, which the save then releases. */
   buildSaveRequest(note: string, projectId: string | null): CreateContextMomentRequest {
     if (!this.buffer) throw new Error("No active live session.");
+    if (this.invocation) return this.buildFrozenSaveRequest(this.invocation, note, projectId);
     const segment = this.buffer.saveSegment(Date.now());
     const latestText = segment.textSnippets[segment.textSnippets.length - 1] ?? "";
     const lastQa = segment.qa[segment.qa.length - 1];
@@ -417,10 +537,27 @@ export class LiveSession {
         },
       },
       extracted_text: [this.page?.title, latestText].filter(Boolean).join(". "),
-      intent_text:
-        note.trim() ||
-        (lastQa ? `Save this moment. Context: asked "${lastQa.question}"` : "Save this live moment"),
+      intent_text: saveIntent(note, lastQa),
       project_id: projectId,
     };
   }
+
+  private buildFrozenSaveRequest(
+    invocation: LiveInvocation,
+    note: string,
+    projectId: string | null,
+  ): CreateContextMomentRequest {
+    if (!invocation.held) this.freezeNow();
+    const qa = this.buffer!.recentQa();
+    const request = invocation.saveRequest(saveIntent(note, qa.at(-1)), projectId, qa);
+    this.dismiss();
+    return request;
+  }
+}
+
+function saveIntent(note: string, lastQa: LiveQaExchange | undefined): string {
+  return (
+    note.trim() ||
+    (lastQa ? `Save this moment. Context: asked "${lastQa.question}"` : "Save this live moment")
+  );
 }

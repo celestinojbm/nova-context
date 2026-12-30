@@ -532,11 +532,10 @@ describe("purity", () => {
   });
 });
 
-describe("unwired", () => {
-  it("is not imported by the live session, the panel, the background or the manifest", () => {
+describe("wiring", () => {
+  it("is not imported by the panel, the background or the manifest", () => {
     const root = resolve(import.meta.dirname, "..");
     const files = [
-      "utils/live.ts",
       "entrypoints/background.ts",
       "entrypoints/sidepanel/App.tsx",
       "entrypoints/sidepanel/LivePanel.tsx",
@@ -544,7 +543,7 @@ describe("unwired", () => {
       "wxt.config.ts",
     ];
     for (const rel of files) {
-      expect(readFileSync(resolve(root, rel), "utf8"), rel).not.toContain("live-session");
+      expect(readFileSync(resolve(root, rel), "utf8"), rel).not.toContain("live-session.js");
     }
     expect(readFileSync(resolve(root, "wxt.config.ts"), "utf8")).not.toContain("tabCapture");
   });

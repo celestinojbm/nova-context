@@ -9,6 +9,7 @@ import {
   type ExtensionSettings,
 } from "../../utils/api.js";
 import { LiveTalk, routeTranscript, type LiveTalkPhase } from "../../utils/live-talk.js";
+import type { LiveSessionSummary } from "../../utils/live-session-summary.js";
 import { newUnsaved, sendUnsaved, type UnsavedMoment } from "../../utils/unsaved-moment.js";
 import { PushToTalkRecorder } from "../../utils/voice.js";
 import { TalkButton } from "./TalkButton.js";
@@ -19,6 +20,9 @@ import { TalkButton } from "./TalkButton.js";
  * "save this moment". "save this", typed or spoken, is a save command.
  */
 const SAVE_COMMAND = /^(save|capture) (this|that|it|this moment|the moment)\b/i;
+/** The panic gesture (docs/CONTEXT_BUFFER.md §6). The whole utterance, so a
+ * question that merely starts with these words does not purge. */
+const FORGET_COMMAND = /^\s*nova[\s,.:;!-]*forget[\s.!]*$/i;
 
 const SURFACE_LOST_MESSAGE: Record<SurfaceLostReason, string> = {
   tab_closed: "Live session ended: its tab was closed. Buffer discarded.",
@@ -29,13 +33,17 @@ const SURFACE_LOST_MESSAGE: Record<SurfaceLostReason, string> = {
 export function LivePanel({
   settings,
   onUnsaved,
+  onForget,
   onExit,
 }: {
   settings: ExtensionSettings;
   /** A moment the user asked to save and Nova has not confirmed. The app keeps
    * it: this panel, and the buffer it came from, may be gone by then. */
   onUnsaved: (moment: UnsavedMoment) => void;
-  onExit: (message: string | null) => void;
+  /** "Nova forget": drop these moments if they are still waiting. */
+  onForget: (keys: string[]) => void;
+  /** `summary` only after an explicit end with the summary flag on. */
+  onExit: (message: string | null, summary?: LiveSessionSummary | null) => void;
 }) {
   const sessionRef = useRef<LiveSession | null>(null);
   const [state, setState] = useState<LiveSessionState | null>(null);
@@ -51,6 +59,10 @@ export function LivePanel({
   const [projectId, setProjectId] = useState("");
   const [, forceTick] = useState(0);
   const startedRef = useRef(false);
+  const momentKeysRef = useRef<string[]>([]);
+  const forgottenRef = useRef(false);
+  /** The snapshot the current hold of the talk button froze, if any. */
+  const talkFreezeRef = useRef<Promise<number | null> | null>(null);
 
   /** Only a session logged as started is logged as stopped: both land in the
    * user-visible audit log. */
@@ -64,8 +76,8 @@ export function LivePanel({
     session.setCaptureMode(settings.captureMode);
     sessionRef.current = session;
     session.onUpdate = () => setState(session.state());
-    session.onExpired = () => {
-      onExit("Live session reached the 30-minute limit and was ended. Buffer discarded.");
+    session.onExpired = (summary) => {
+      onExit("Live session reached the 30-minute limit and was ended. Buffer discarded.", summary);
     };
     session.onSurfaceLost = (reason) => {
       trackStopped(reason);
@@ -104,6 +116,12 @@ export function LivePanel({
   // it is then, not as it was when the button went down.
   const onTranscriptRef = useRef<(transcript: string) => void>(() => {});
   onTranscriptRef.current = (transcript) => {
+    talkFreezeRef.current = null;
+    // Never held back for review or for a request in flight: panic goes first.
+    if (sessionRef.current?.freezeAndSummary && FORGET_COMMAND.test(transcript)) {
+      onForgetSession();
+      return;
+    }
     const { send, text } = routeTranscript(transcript, { typed: question, busy });
     if (send) void submit(text);
     else setQuestion(text);
@@ -115,7 +133,15 @@ export function LivePanel({
       transcribe: async (clip) => (await transcribeAudio(settings, clip)).transcript,
       onPhase: setTalkPhase,
       onTranscript: (transcript) => onTranscriptRef.current(transcript),
-      onNotice: setProblem,
+      onNotice: (message) => {
+        // The hold came to nothing, so the invocation it froze is dismissed.
+        const freeze = talkFreezeRef.current;
+        talkFreezeRef.current = null;
+        void freeze?.then((generation) => {
+          if (generation !== null) sessionRef.current?.dismiss(generation);
+        });
+        setProblem(message);
+      },
     });
     talkRef.current = talk;
     // However the session ends, the panel unmounts: the mic closes with it.
@@ -128,6 +154,10 @@ export function LivePanel({
   function onTalkStart() {
     if (talkBlocked) return;
     clearMessages();
+    // Invocation is the press, not the transcript that arrives seconds later.
+    if (sessionRef.current?.freezeAndSummary && talkPhase === "idle") {
+      talkFreezeRef.current = sessionRef.current.invoke();
+    }
     void talkRef.current?.press();
   }
 
@@ -153,17 +183,26 @@ export function LivePanel({
     if (!session) return;
     setBusy(true);
     clearMessages();
-    const moment = newUnsaved(
-      session.buildSaveRequest(note, projectId || null),
-      settings.captureMode,
-    );
+    let moment: UnsavedMoment;
+    try {
+      if (session.freezeAndSummary) await session.invoke();
+      moment = newUnsaved(
+        session.buildSaveRequest(note, projectId || null),
+        settings.captureMode,
+      );
+    } catch (err) {
+      setProblem((err as Error).message);
+      setBusy(false);
+      return;
+    }
+    momentKeysRef.current.push(moment.key);
     try {
       const created = await sendUnsaved(settings, moment);
       setNotice(
         `Moment saved${created.task ? ` — task “${created.task.title}” created` : ""}. Session continues.`,
       );
     } catch (err) {
-      onUnsaved(moment);
+      if (!forgottenRef.current) onUnsaved(moment);
       setProblem(`Not saved yet: ${(err as Error).message}`);
     } finally {
       setBusy(false);
@@ -178,6 +217,10 @@ export function LivePanel({
 
   async function submit(text: string) {
     if (!session) return;
+    if (session.freezeAndSummary && FORGET_COMMAND.test(text)) {
+      onForgetSession();
+      return;
+    }
     // "save this" is a command, not a question.
     if (SAVE_COMMAND.test(text)) {
       await saveMoment(text);
@@ -209,8 +252,17 @@ export function LivePanel({
 
   function onStop() {
     trackStopped("user");
-    session?.stop();
-    onExit("Live session ended. The buffer was discarded — only saved moments remain.");
+    const summary = session?.end("manual");
+    onExit("Live session ended. The buffer was discarded — only saved moments remain.", summary);
+  }
+
+  /** "Nova forget": purge first, no confirmation. */
+  function onForgetSession() {
+    forgottenRef.current = true;
+    trackStopped("user");
+    const summary = sessionRef.current?.end("panic");
+    onForget(momentKeysRef.current);
+    onExit("Nova forgot this session. The buffer was discarded.", summary);
   }
 
   if (!live) return <div>Starting live session…</div>;
@@ -229,6 +281,15 @@ export function LivePanel({
         snapshots · {(live.bytes / 1024 / 1024).toFixed(1)}MB buffered (in memory only)
       </div>
       {live.lastError && <div className="disclosure">{live.lastError}</div>}
+      {typeof live.frozenAt === "number" && (
+        <div className="frozen" role="status">
+          <span>
+            Frozen moment from {Math.max(0, Math.round((Date.now() - live.frozenAt) / 1000))} s ago:
+            questions and “save this” use it.
+          </span>
+          <button onClick={() => session?.dismiss()}>Dismiss</button>
+        </div>
+      )}
 
       <div className="qa-log" ref={logRef} role="log" aria-label="Answers">
         {live.qa.length === 0 && (
@@ -305,6 +366,11 @@ export function LivePanel({
         <button className="danger" onClick={onStop}>
           End session
         </button>
+        {session?.freezeAndSummary && (
+          <button className="danger" onClick={onForgetSession}>
+            Nova forget
+          </button>
+        )}
       </div>
       {notice && <div className="success" role="status">{notice}</div>}
       {problem && <div className="error" role="alert">{problem}</div>}
