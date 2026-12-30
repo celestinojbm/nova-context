@@ -159,6 +159,8 @@ pnpm --filter @nova/extension build   # then load apps/extension/.output/chrome-
 # Connect the extension: web app → Settings → Browser extension → Generate pairing code
 ```
 
+Extension Live Mode has one build flag, off by default: `WXT_LIVE_FREEZE_SUMMARY=true pnpm --filter @nova/extension build`. It freezes the buffer when you ask or say "save this" (both read the same snapshot), adds "Nova forget", and shows a summary after a session you end ([docs/CONTEXT_BUFFER.md](docs/CONTEXT_BUFFER.md) §5–§6). Use the `--filter` form: `pnpm build` runs through turbo, which does not pass the variable on. In this mode a question sends one frame, since tab audio is not transcribed yet.
+
 Tests: `pnpm test` (unit) and `DATABASE_URL=postgres://nova:nova@localhost:5432/nova pnpm test:integration`. Configuration is documented in each workspace's `.env.example`.
 
 Validation Gate (M17B): `pnpm validate:pr` orchestrates the full sequence (build → typecheck → test → migrate → integration) with go/no-go semantics and JSON/Markdown/JUnit reports under `artifacts/validation/`; CI runs it on every PR. Operator modes `validate:predeploy` / `validate:postdeploy` / `validate:recovery` honestly return `BLOCKED` until real infrastructure exists. See [docs/VALIDATION_GATE.md](docs/VALIDATION_GATE.md).
