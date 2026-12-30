@@ -53,7 +53,15 @@ export function startWorker({
   const worker = new Worker<EnrichmentJobData>(
     queueName ?? env.NOVA_ENRICHMENT_QUEUE,
     async (job: Job<EnrichmentJobData>) => {
-      await enrichMoment(db, resolvedDeps, job.data.momentId);
+      // Queues deliver at least once. A second delivery of finished work would
+      // overwrite the version the user chose since.
+      const { rowCount: finished } = await db.query(
+        "SELECT 1 FROM context_moments WHERE id = $1 AND enrichment_status = 'completed'",
+        [job.data.momentId],
+      );
+      if (finished) return;
+      const lastAttempt = job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
+      await enrichMoment(db, resolvedDeps, job.data.momentId, lastAttempt);
     },
     { connection: { url: env.REDIS_URL }, concurrency },
   );

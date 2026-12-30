@@ -32,9 +32,9 @@ parts without adding security for this topology. The session model above is
 the well-trodden "server-side session" pattern; when the developer platform
 opens the API to third parties, OAuth 2.1 + PKCE + scopes layers on top of
 these same `sessions`/`users` tables (the schema was built for it).
-**Limitations accepted:** no SSO, no passkeys, password reset is manual
-(operator resets `password_hash`) — acceptable for a private alpha, revisit
-before any public beta.
+**Limitations accepted:** no SSO, no passkeys, and an operator hands over the
+password-reset link (there is no email sender) — acceptable for a private
+alpha, revisit before any public beta.
 
 ## Per-surface flows
 
@@ -148,6 +148,13 @@ seed migration, the seed script, and tests).
 New payload-free audit events: `auth.signup`, `auth.login`, `auth.logout`,
 `auth.session.revoke`, `auth.extension.paired`. Tokens, codes, and password
 material never appear in the audit log (asserted in the auth suite).
+
+**Page addresses.** The same redaction covers the address of a captured page
+and of a live question: `user:password@`, parameters that carry a secret by
+name (`token`, `code`, `key`, `signature`, …) or whose value a detector
+recognizes, and e-mails or keys in the path become `REDACTED`. The rest of the
+address stays byte for byte so the link still opens. Moments captured before
+this existed keep the address they were stored with.
 
 ## Visual Redaction v1 (M7 — implemented)
 
@@ -291,13 +298,17 @@ and end-to-end persistence without needing OCR.
 
 - `POST /v1/auth/password` (web sessions only, rate-limited): verifies the
   current password, swaps the scrypt hash, and **revokes every other
-  session** — web and extension. Old credentials and stolen sessions die
-  together.
+  session** — web and extension — **and every namespace token**. Old
+  credentials and stolen sessions die together.
 - `POST /v1/auth/sessions/revoke-all`: signs out everything except the
-  current session (panic button in Settings).
+  current session (panic button in Settings) and revokes every namespace
+  token (`revoked_tokens` in the answer and the audit row).
+- Namespace tokens (`nvx_…`, docs/design/memoria-m20.md §2.4) are issued and
+  rotated only from `web`-kind sessions, like pairing codes: an extension
+  token would otherwise breed a credential that outlives it.
 - Operator reset: `NOVA_RESET_EMAIL=... NOVA_RESET_PASSWORD=... pnpm
   --filter @nova/api auth:reset-password` — sets the hash and revokes ALL
-  sessions; the documented recovery path (no self-service reset in alpha).
+  sessions and namespace tokens. The one-time link below is the usual way.
 - Rate limiting is **Redis-backed** when `REDIS_URL` is set (fixed window
   shared across instances, `NOVA_RATE_LIMIT_MAX` per 15 min per IP); the M5
   in-memory limiter remains the single-instance fallback. Redis errors fail
@@ -373,10 +384,16 @@ uploaded to Notion**: embeds require a publicly hosted URL and Nova does
 not host captured pixels — hosting them would trade a privacy guarantee
 for a convenience. Documented limitation rather than a hidden toggle.
 
-**Known limitations (documented, not hidden).** If the worker crashes in
-the window between the Notion create call and the DB write, a retry could
-produce a duplicate page (Notion has no idempotency keys); the window is
-one statement wide. Notion tokens don't expire but can be revoked
+**Lost answers.** Notion has no idempotency keys, so a create whose answer
+never arrives (timeout, dropped connection, worker killed) looks like one
+that did not happen. The worker leaves a mark on the action before creating;
+if the answer is lost, it first looks in the destination for a page made
+since then whose footer names that action, and finishes with it. Every call
+to Notion has a timeout.
+
+**Known limitations (documented, not hidden).** If the integration cannot
+read the destination, or Notion lists the page only after every retry, a
+duplicate is still possible. Notion tokens don't expire but can be revoked
 workspace-side — that surfaces as a terminal 4xx failure on the next
 execution. A saved destination the user later un-shares fails the action
 with a clear provider error.
@@ -430,7 +447,7 @@ path: authenticated, strictly user-scoped (someone else's id and an
 unknown id are the same 404), and PROXIED — the API decrypts per request
 and streams the bytes with `cache-control: private`. No public objects, no
 signed URLs: nothing can outlive a session, be forwarded, or bypass a
-future revocation. Thumbnails (≤320px, generated at capture, encrypted the
+future revocation. Thumbnails (≤540px wide, generated at capture, encrypted the
 same way) keep the timeline light. Deleting a moment (or a project with
 its moments) deletes the blobs from object storage in the same operation
 and audits the object count; export (`format_version` 2) inlines decrypted
@@ -561,7 +578,11 @@ profile, projects, every moment (payload, redaction reports, ocr_text,
 enrichment), tasks, actions (incl. external ids), integration connection
 METADATA (the `token_ciphertext` column is never even selected — tokens
 cannot appear in an export in any form), active session metadata, the full
-audit log, product events, and all enrichment versions. `media=refs`
+audit log, product events, all enrichment versions, and what Nova remembers:
+namespaces, facts with their sources and conflicts, people and organizations,
+namespace-token metadata (never the token or its hash) and the feedback sent.
+`GET /v1/export` with `project_id` or dates applies them to tasks and actions
+too, and lists only that project. `media=refs`
 (default) links media by authenticated URL; `media=full` inlines blobs as
 data URLs ONLY for media whose visual redaction provably ran
 (`redaction_state` 'applied', or 'none' — the image never carried maskable
@@ -686,7 +707,7 @@ and delivers the link out-of-band: `pnpm --filter @nova/api
 auth:reset-token -- <email>` (prints the URL once; refuses in production
 without NOVA_OPERATOR_RESET=yes). `POST /v1/auth/password-reset/confirm`
 claims the token atomically, sets the new password, and revokes EVERY
-session. Both legs are rate-limited; audits carry no token material.
+session and namespace token. Both legs are rate-limited; audits carry no token material.
 
 **Multi-key media read (zero-downtime rotation).** The M9 limitation is
 gone: `NOVA_ENCRYPTION_KEYS_PREVIOUS` (comma-separated) lets the API and

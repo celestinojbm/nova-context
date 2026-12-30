@@ -1,6 +1,7 @@
 import type { ListProjectsResponse, ReviewMoment, WeeklyReviewResponse } from "@nova/schema";
 import { revalidatePath } from "next/cache";
-import { API_URL, apiGet, authHeaders } from "../lib/api";
+import { SubmitButton } from "../components/SubmitButton";
+import { apiGet, apiSend } from "../lib/api";
 
 export const dynamic = "force-dynamic";
 
@@ -19,11 +20,7 @@ async function linkMoment(formData: FormData) {
   const id = formData.get("id");
   const projectId = formData.get("project_id");
   if (typeof id !== "string" || typeof projectId !== "string" || projectId === "") return;
-  await fetch(`${API_URL}/v1/context/moments/${id}`, {
-    method: "PATCH",
-    headers: { "content-type": "application/json", ...(await authHeaders()) },
-    body: JSON.stringify({ project_id: projectId }),
-  });
+  await apiSend("PATCH", `/v1/context/moments/${id}`, { project_id: projectId });
   revalidatePath("/review");
   revalidatePath("/");
   revalidatePath("/projects");
@@ -82,7 +79,7 @@ function MomentRow({
                   ))}
               </select>
             </label>
-            <button type="submit">Link</button>
+            <SubmitButton>Link</SubmitButton>
           </form>
         )}
       </div>

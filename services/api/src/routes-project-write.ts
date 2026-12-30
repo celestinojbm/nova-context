@@ -12,6 +12,7 @@ import type { FastifyInstance } from "fastify";
 import type pg from "pg";
 import { z } from "zod";
 import { requireAuth } from "./auth/plugin.js";
+import { ensureNamespaces } from "./routes-namespaces.js";
 
 export interface ProjectWriteDeps {
   db: pg.Pool;
@@ -212,10 +213,24 @@ export function registerProjectWriteRoutes(app: FastifyInstance, deps: ProjectWr
            WHERE moment_id = $1 AND user_id = $2 AND project_id IS NOT DISTINCT FROM $4`,
           [moment.id, userId, newProjectId, moment.project_id],
         );
+        // Sus recuerdos se mudan al espacio del proyecto nuevo: los tokens del
+        // anterior no deben seguir leyéndolos. Los que el usuario puso en otro
+        // espacio a mano se quedan donde los puso.
+        await ensureNamespaces(client, userId);
         await client.query(
-          `UPDATE memory_items SET local_only = $3
-           WHERE moment_id = $1 AND user_id = $2`,
-          [moment.id, userId, newLocalOnly],
+          `UPDATE memory_items mi
+           SET local_only = $3,
+               namespace_id = CASE
+                 WHEN mi.namespace_id IS NULL OR EXISTS (
+                   SELECT 1 FROM memory_namespaces old
+                   WHERE old.id = mi.namespace_id AND old.kind IN ('default', 'project'))
+                 THEN (SELECT n.id FROM memory_namespaces n
+                       WHERE n.user_id = $2 AND n.archived_at IS NULL
+                         AND CASE WHEN $4::uuid IS NULL THEN n.slug = 'default' ELSE n.project_id = $4 END
+                       ORDER BY n.created_at LIMIT 1)
+                 ELSE mi.namespace_id END
+           WHERE mi.moment_id = $1 AND mi.user_id = $2`,
+          [moment.id, userId, newLocalOnly, newProjectId],
         );
       }
 

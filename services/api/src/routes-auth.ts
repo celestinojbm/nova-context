@@ -49,6 +49,16 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps): v
     );
   }
 
+  /** Namespace tokens (nvx_…) are credentials too: whatever cuts off every
+   * other session cuts them off as well. */
+  async function revokeNamespaceTokens(userId: string): Promise<number> {
+    const { rowCount } = await db.query(
+      `UPDATE namespace_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`,
+      [userId],
+    );
+    return rowCount ?? 0;
+  }
+
   app.post("/v1/auth/signup", async (req, reply) => {
     if (env.signupMode === "closed") {
       return reply.code(403).send({ error: "signup_closed" });
@@ -278,10 +288,16 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps): v
        WHERE user_id = $1 AND id != $2 AND revoked_at IS NULL`,
       [auth.userId, auth.sessionId],
     );
+    const revokedTokens = await revokeNamespaceTokens(auth.userId);
     await audit(auth.userId, "auth.password.change", {
       revoked_sessions: revoked.rowCount ?? 0,
+      revoked_tokens: revokedTokens,
     });
-    return { changed: true, revoked_sessions: revoked.rowCount ?? 0 };
+    return {
+      changed: true,
+      revoked_sessions: revoked.rowCount ?? 0,
+      revoked_tokens: revokedTokens,
+    };
   });
 
   /**
@@ -348,20 +364,22 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps): v
     const userId = claim.rows[0]!.user_id;
     const newHash = await hashPassword(parsed.data.new_password);
     await db.query(`UPDATE users SET password_hash = $1 WHERE id = $2`, [newHash, userId]);
-    // Every existing session dies — whoever reset the password holds the
-    // only way in now.
+    // Every existing session and namespace token dies — whoever reset the
+    // password holds the only way in now.
     const revoked = await db.query(
       `UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`,
       [userId],
     );
     await audit(userId, "auth.password.reset_completed", {
       revoked_sessions: revoked.rowCount ?? 0,
+      revoked_tokens: await revokeNamespaceTokens(userId),
     });
     req.log.info({ event: "password_reset_completed" }, "password reset completed");
     return { reset: true };
   });
 
-  /** M7: panic button — sign out every other device/session at once. */
+  /** M7: panic button — sign out every other device/session at once, and
+   * revoke the tokens given to assistants. */
   app.post("/v1/auth/sessions/revoke-all", async (req) => {
     const auth = requireAuth(req);
     const revoked = await db.query(
@@ -369,10 +387,12 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps): v
        WHERE user_id = $1 AND id != $2 AND revoked_at IS NULL`,
       [auth.userId, auth.sessionId],
     );
+    const revokedTokens = await revokeNamespaceTokens(auth.userId);
     await audit(auth.userId, "auth.sessions.revoke_all", {
       revoked_sessions: revoked.rowCount ?? 0,
+      revoked_tokens: revokedTokens,
     });
-    return { revoked: revoked.rowCount ?? 0 };
+    return { revoked: revoked.rowCount ?? 0, revoked_tokens: revokedTokens };
   });
 
   app.get("/v1/auth/sessions", async (req) => {

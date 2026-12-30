@@ -43,7 +43,7 @@ describe("LiveSession.rate", () => {
           });
     });
     session = new LiveSession();
-    session.captureMode = "text_only";
+    session.setCaptureMode("text_only");
     await session.start();
   });
 

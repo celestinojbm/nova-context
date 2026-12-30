@@ -58,7 +58,7 @@ import { registerM2Routes } from "./routes-m2.js";
 import { registerM3Routes } from "./routes-m3.js";
 import { registerM4Routes } from "./routes-m4.js";
 import { registerProjectWriteRoutes } from "./routes-project-write.js";
-import { redactDeep, suggestProjects, type RedactionType } from "@nova/context-engine";
+import { redactDeep, redactUrl, suggestProjects, type RedactionType } from "@nova/context-engine";
 import { parseEncryptionKey, parseKeyList } from "@nova/context-engine/secret-box";
 import type { OcrEngine } from "@nova/context-engine/visual-redaction";
 
@@ -409,7 +409,33 @@ export async function buildApp({
     return { ok: true };
   });
 
-  /** The answer for a capture that is already stored, or null. */
+  /** One job per moment: the id makes a second enqueue of the same one a no-op. */
+  async function enqueueEnrichment(momentId: string, userId: string): Promise<string | null> {
+    const job = await enrichmentQueue?.add(
+      "enrich",
+      { momentId, userId } satisfies EnrichmentJob,
+      { jobId: momentId },
+    );
+    return job?.id ?? null;
+  }
+
+  async function inTransaction<T>(work: (client: pg.PoolClient) => Promise<T>): Promise<T> {
+    const client = await db.connect();
+    try {
+      await client.query("BEGIN");
+      const result = await work(client);
+      await client.query("COMMIT");
+      return result;
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  /** The answer for a capture that is already stored, or null. If the server
+   * stopped between storing it and queueing it, it is queued now. */
   async function replayCapture(
     userId: string,
     momentId: string,
@@ -420,6 +446,11 @@ export async function buildApp({
     );
     if (!rows[0]) return null;
     const moment = rowToMoment(rows[0]);
+    if (moment.enrichment_status === "pending") {
+      await enqueueEnrichment(momentId, userId).catch((err: unknown) => {
+        app.log.warn({ err }, "enrichment enqueue failed on retry");
+      });
+    }
     const [withMedia] = await attachMedia([moment]);
     const { rows: tasks } = await db.query<{ id: string; title: string }>(
       "SELECT id, title FROM tasks WHERE moment_id = $1 AND user_id = $2 ORDER BY created_at LIMIT 1",
@@ -474,8 +505,8 @@ export async function buildApp({
         issues: [{ path: "idempotency-key", message: "must be a UUID" }],
       });
     }
-    const momentId = captureKey ? momentIdForCapture(userId, captureKey) : null;
-    if (momentId) {
+    const momentId = captureKey ? momentIdForCapture(userId, captureKey) : randomUUID();
+    if (captureKey) {
       const saved = await replayCapture(userId, momentId);
       if (saved) return reply.code(200).send(saved);
     }
@@ -513,6 +544,9 @@ export async function buildApp({
       if (body.source_meta.title) {
         body.source_meta.title = redactDeep(body.source_meta.title, redactionTally);
       }
+      if (body.source_meta.url) {
+        body.source_meta.url = redactUrl(body.source_meta.url, redactionTally);
+      }
     }
 
     // M7: visual redaction BEFORE storage — screenshots are OCR-box masked
@@ -520,7 +554,7 @@ export async function buildApp({
     // M15 (Hermes P1): in production, strict is FORCED on regardless of what
     // the client sent — an old or malicious client cannot request unsafe
     // retention. On OCR failure the image becomes 'blocked_strict' (dropped)
-    // instead of 'failed' (kept). Belt to the storeMomentImages suspenders.
+    // instead of 'failed' (kept). Belt to the putImages suspenders.
     const effectiveStrict = body.strict_image_redaction || env.isProduction;
     const imageOutcome = await redactPayloadImages(body.payload, {
       ocr: ocrEngine,
@@ -569,66 +603,170 @@ export async function buildApp({
 
     const enrichmentStatus = enrichmentQueue ? "pending" : "skipped";
     const ingestExpiresAt = enrichmentQueue ? new Date(Date.now() + INGEST_TTL_MS) : null;
-    const { rows } = await db.query<MomentRow>(
-      `INSERT INTO context_moments
-         (user_id, project_id, source_mode, source_meta, payload, extracted_text, intent_text, intent_parsed, enrichment_status, redaction_state, image_redaction, ocr_text, enrichment_wait_reason, enrichment_expires_at, id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, COALESCE($15::uuid, gen_random_uuid()))
-       ON CONFLICT (id) DO NOTHING
-       RETURNING ${MOMENT_COLUMNS}`,
-      [
-        userId,
-        body.project_id ?? null,
-        body.source_mode,
-        JSON.stringify(body.source_meta),
-        JSON.stringify(body.payload),
-        body.extracted_text ?? null,
-        body.intent_text ?? null,
-        intent ? JSON.stringify(intent) : null,
-        enrichmentStatus,
-        redactionOn ? "applied" : "skipped",
-        JSON.stringify(imageReport),
-        imageOutcome.ocrText,
-        enrichmentQueue ? "queued" : null,
-        ingestExpiresAt,
-        momentId,
-      ],
-    );
-    if (!rows[0]) {
-      // Two sends of the same capture at once: the other one stored it.
-      const saved = momentId ? await replayCapture(userId, momentId) : null;
-      if (saved) return reply.code(200).send(saved);
-      return reply.code(409).send({ error: "capture_conflict" });
-    }
-    const moment = rowToMoment(rows[0]);
 
-    // M8: persist redacted images through the pipeline and reference them.
-    let momentMedia: MomentMediaRef[] = [];
+    // M8: redacted images go to the media pipeline before the transaction. A
+    // media failure must not lose the capture; the moment stands, imageless.
+    let images: Awaited<ReturnType<MediaService["putImages"]>> = [];
     if (extraction.images.length && media) {
       try {
-        momentMedia = await media.storeMomentImages(
-          userId,
-          moment.id,
-          extraction.images,
-          imageReport.state,
-        );
+        images = await media.putImages(userId, momentId, extraction.images, imageReport.state);
       } catch (err) {
-        // Media failure must not lose the capture; the moment stands, imageless.
         req.log.error({ err }, "media pipeline store failed");
       }
     }
 
+    // One transaction: the moment, its images, its task and its audit exist
+    // together or not at all. Written one by one, a capture cut short halfway
+    // was answered as saved on the retry, without its task or its image.
+    const stored = await inTransaction(async (client) => {
+      const { rows } = await client.query<MomentRow>(
+        `INSERT INTO context_moments
+           (user_id, project_id, source_mode, source_meta, payload, extracted_text, intent_text, intent_parsed, enrichment_status, redaction_state, image_redaction, ocr_text, enrichment_wait_reason, enrichment_expires_at, id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+         ON CONFLICT (id) DO NOTHING
+         RETURNING ${MOMENT_COLUMNS}`,
+        [
+          userId,
+          body.project_id ?? null,
+          body.source_mode,
+          JSON.stringify(body.source_meta),
+          JSON.stringify(body.payload),
+          body.extracted_text ?? null,
+          body.intent_text ?? null,
+          intent ? JSON.stringify(intent) : null,
+          enrichmentStatus,
+          redactionOn ? "applied" : "skipped",
+          JSON.stringify(imageReport),
+          imageOutcome.ocrText,
+          enrichmentQueue ? "queued" : null,
+          ingestExpiresAt,
+          momentId,
+        ],
+      );
+      if (!rows[0]) return null; // two sends of the same capture at once: the other one stored it
+      const moment = rowToMoment(rows[0]);
+      const momentMedia =
+        images.length && media ? await media.insertRows(client, userId, moment.id, images) : [];
+
+      // Override logging (BUILD_PLAN §12): the user linked a project different
+      // from the top suggestion — retained as a training signal.
+      const topSuggestion = suggestions[0];
+      if (body.project_id && topSuggestion && topSuggestion.id !== body.project_id) {
+        await client.query(
+          `INSERT INTO audit_log (user_id, event_type, subject_kind, subject_id, detail)
+           VALUES ($1, 'project.link.override', 'moment', $2, $3)`,
+          [
+            userId,
+            moment.id,
+            JSON.stringify({
+              chosen_project_id: body.project_id,
+              suggested_project_id: topSuggestion.id,
+              suggested_confidence: topSuggestion.confidence,
+            }),
+          ],
+        );
+      }
+
+      // Tier-0 action (docs/ACTION_ENGINE.md): internal + reversible, so it
+      // auto-executes — a task in Nova's own list, linked to the moment.
+      // External targets (Notion etc.) are Tier-1 and arrive in M2.
+      let task: { id: string; title: string } | null = null;
+      if (intent && TASK_CREATING_ACTIONS.has(intent.action_type)) {
+        const actionRow = await client.query<{ id: string }>(
+          `INSERT INTO actions (user_id, moment_id, project_id, action_type, risk_tier, status, payload)
+           VALUES ($1, $2, $3, 'nova_task', 0, 'done', $4)
+           RETURNING id`,
+          [
+            userId,
+            moment.id,
+            moment.project_id,
+            JSON.stringify({ title: intent.summary, priority: intent.priority_guess }),
+          ],
+        );
+        const actionId = actionRow.rows[0]!.id;
+        const taskRow = await client.query<{ id: string; title: string }>(
+          `INSERT INTO tasks (user_id, project_id, moment_id, action_id, title, notes, priority)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           RETURNING id, title`,
+          [
+            userId,
+            moment.project_id,
+            moment.id,
+            actionId,
+            intent.summary,
+            body.intent_text ?? null,
+            intent.priority_guess,
+          ],
+        );
+        task = taskRow.rows[0]!;
+        await client.query(
+          `UPDATE actions SET result = $1, updated_at = now() WHERE id = $2`,
+          [JSON.stringify({ task_id: task.id }), actionId],
+        );
+        await client.query(
+          `INSERT INTO audit_log (user_id, event_type, subject_kind, subject_id, detail)
+           VALUES ($1, 'action.execute', 'action', $2, $3)`,
+          [
+            userId,
+            actionId,
+            JSON.stringify({
+              action_type: "nova_task",
+              risk_tier: 0,
+              task_id: task.id,
+              intent_parser: intent.parser,
+            }),
+          ],
+        );
+      }
+
+      // Audit trail from day one (SECURITY_PRIVACY_GOVERNANCE): event metadata
+      // only — no payload, no extracted text.
+      await client.query(
+        `INSERT INTO audit_log (user_id, event_type, subject_kind, subject_id, detail)
+         VALUES ($1, 'capture', 'moment', $2, $3)`,
+        [
+          userId,
+          moment.id,
+          JSON.stringify({
+            source_mode: moment.source_mode,
+            url_host: safeHost(moment.source_meta),
+            intent_action: intent?.action_type ?? null,
+            intent_parser: intent?.parser ?? null,
+            text_redaction: redactionOn ? "applied" : "skipped",
+            redactions: redactionTally ? Object.fromEntries(redactionTally) : null,
+            image_redaction: imageReport.state,
+            image_redactions: imageReport.tally,
+            images_masked: imageReport.masked,
+            image_storage_disabled: !screenshotStorageOn,
+            strict_blocked: imageReport.state === "blocked_strict",
+            media_stored: momentMedia.length,
+          }),
+        ],
+      );
+      return { moment, momentMedia, task };
+    }).catch(async (err: unknown) => {
+      if (images.length) await media?.discard(userId, images);
+      throw err;
+    });
+    if (!stored) {
+      if (images.length) await media?.discard(userId, images);
+      const saved = await replayCapture(userId, momentId);
+      if (saved) return reply.code(200).send(saved);
+      return reply.code(409).send({ error: "capture_conflict" });
+    }
+    const { moment, momentMedia, task } = stored;
+
     void analytics.trackIntentInput(userId, moment.id, body.intent_input, intentFinalChars);
+    if (task && intent) {
+      analytics.track(userId, "task_created", { tier: 0, priority: intent.priority_guess });
+    }
 
     // Enqueue async enrichment. A queue failure must never fail the capture:
     // downgrade the moment to 'skipped' and move on.
     let enrichmentJobId: string | null = null;
     if (enrichmentQueue) {
       try {
-        const job = await enrichmentQueue.add("enrich", {
-          momentId: moment.id,
-          userId,
-        } satisfies EnrichmentJob);
-        enrichmentJobId = job.id ?? null;
+        enrichmentJobId = await enqueueEnrichment(moment.id, userId);
       } catch (err) {
         req.log.warn({ err }, "enrichment enqueue failed; marking skipped");
         await db.query(
@@ -638,105 +776,6 @@ export async function buildApp({
         moment.enrichment_status = "skipped";
       }
     }
-
-    // Override logging (BUILD_PLAN §12): the user linked a project different
-    // from the top suggestion — retained as a training signal.
-    const topSuggestion = suggestions[0];
-    if (body.project_id && topSuggestion && topSuggestion.id !== body.project_id) {
-      await db.query(
-        `INSERT INTO audit_log (user_id, event_type, subject_kind, subject_id, detail)
-         VALUES ($1, 'project.link.override', 'moment', $2, $3)`,
-        [
-          userId,
-          moment.id,
-          JSON.stringify({
-            chosen_project_id: body.project_id,
-            suggested_project_id: topSuggestion.id,
-            suggested_confidence: topSuggestion.confidence,
-          }),
-        ],
-      );
-    }
-
-    // Tier-0 action (docs/ACTION_ENGINE.md): internal + reversible, so it
-    // auto-executes — a task in Nova's own list, linked to the moment.
-    // External targets (Notion etc.) are Tier-1 and arrive in M2.
-    let task: { id: string; title: string } | null = null;
-    if (intent && TASK_CREATING_ACTIONS.has(intent.action_type)) {
-      const actionRow = await db.query<{ id: string }>(
-        `INSERT INTO actions (user_id, moment_id, project_id, action_type, risk_tier, status, payload)
-         VALUES ($1, $2, $3, 'nova_task', 0, 'done', $4)
-         RETURNING id`,
-        [
-          userId,
-          moment.id,
-          moment.project_id,
-          JSON.stringify({ title: intent.summary, priority: intent.priority_guess }),
-        ],
-      );
-      const actionId = actionRow.rows[0]!.id;
-      const taskRow = await db.query<{ id: string; title: string }>(
-        `INSERT INTO tasks (user_id, project_id, moment_id, action_id, title, notes, priority)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
-         RETURNING id, title`,
-        [
-          userId,
-          moment.project_id,
-          moment.id,
-          actionId,
-          intent.summary,
-          body.intent_text ?? null,
-          intent.priority_guess,
-        ],
-      );
-      task = taskRow.rows[0]!;
-      analytics.track(userId, "task_created", { tier: 0, priority: intent.priority_guess });
-      await db.query(
-        `UPDATE actions SET result = $1, updated_at = now() WHERE id = $2`,
-        [JSON.stringify({ task_id: task.id }), actionId],
-      );
-      await db.query(
-        `INSERT INTO audit_log (user_id, event_type, subject_kind, subject_id, detail)
-         VALUES ($1, 'action.execute', 'action', $2, $3)`,
-        [
-          userId,
-          actionId,
-          JSON.stringify({
-            action_type: "nova_task",
-            risk_tier: 0,
-            task_id: task.id,
-            intent_parser: intent.parser,
-          }),
-        ],
-      );
-    }
-
-    // Audit trail from day one (SECURITY_PRIVACY_GOVERNANCE): event metadata
-    // only — no payload, no extracted text.
-    await db.query(
-      `INSERT INTO audit_log (user_id, event_type, subject_kind, subject_id, detail)
-       VALUES ($1, 'capture', 'moment', $2, $3)`,
-      [
-        userId,
-        moment.id,
-        JSON.stringify({
-          source_mode: moment.source_mode,
-          url_host: safeHost(moment.source_meta),
-          intent_action: intent?.action_type ?? null,
-          intent_parser: intent?.parser ?? null,
-          text_redaction: redactionOn ? "applied" : "skipped",
-          redactions: redactionTally
-            ? Object.fromEntries(redactionTally)
-            : null,
-          image_redaction: imageReport.state,
-          image_redactions: imageReport.tally,
-          images_masked: imageReport.masked,
-          image_storage_disabled: !screenshotStorageOn,
-          strict_blocked: imageReport.state === "blocked_strict",
-          media_stored: momentMedia.length,
-        }),
-      ],
-    );
 
     analytics.track(
       userId,

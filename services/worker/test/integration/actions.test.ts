@@ -42,6 +42,10 @@ class FakeNotion implements NotionClient {
   /** M10: media consent — uploads received and ids attached to the page. */
   uploads: Array<{ filename: string; contentType: string; bytes: number }> = [];
   lastMediaUploadIds: string[] | undefined;
+  /** Pages that exist in the workspace, by the action that asked for them. */
+  created = new Map<string, CreatedNotionPage>();
+  /** Creates that succeed in Notion but whose answer never arrives. */
+  loseAnswersRemaining = 0;
   /** M9: live database schema returned to the worker's re-validation. */
   databaseProperties = new Map<string, string>([
     ["Name", "title"],
@@ -96,7 +100,23 @@ class FakeNotion implements NotionClient {
     this.lastContent = content;
     this.lastProperties = properties;
     this.lastMediaUploadIds = mediaUploadIds;
-    return { id: `page-${this.createCalls}`, url: "https://notion.test/page" };
+    const page = { id: `page-${this.createCalls}`, url: "https://notion.test/page" };
+    const action = /action ([0-9a-f-]{36})/.exec(JSON.stringify(content))?.[1];
+    if (action) this.created.set(action, page);
+    if (this.loseAnswersRemaining > 0) {
+      this.loseAnswersRemaining -= 1;
+      throw new NotionTransientError("simulated timeout after the page was created");
+    }
+    return page;
+  }
+
+  async findCreatedPage(
+    token: string,
+    _parent: Pick<NotionParent, "type" | "id">,
+    actionId: string,
+  ): Promise<CreatedNotionPage | null> {
+    if (token !== TOKEN) throw new Error("wrong token reached the provider");
+    return this.created.get(actionId) ?? null;
   }
 }
 
@@ -355,6 +375,44 @@ describe.skipIf(!databaseUrl)("M6: action execution worker", () => {
         [userId],
       );
     }
+  });
+
+  it("a page created without an answer is recognized, not created again", async () => {
+    const notion = new FakeNotion();
+    notion.loseAnswersRemaining = 1;
+    const actionId = await makeAction();
+    expect(await executeAction(db, deps(notion), { actionId, userId })).toBe("done");
+    expect(notion.createCalls).toBe(1);
+    const { rows } = await db.query("SELECT status, result FROM actions WHERE id = $1", [actionId]);
+    expect(rows[0]).toMatchObject({
+      status: "done",
+      result: { page_id: "page-1", page_url: "https://notion.test/page" },
+    });
+  });
+
+  it("a worker that died right after creating the page finishes with that one", async () => {
+    const notion = new FakeNotion();
+    const actionId = await makeAction();
+    // First life: Notion made the page, the process ended before saving its id.
+    const dying = {
+      query: (sql: string, params?: unknown[]) =>
+        /SET status = 'done', result/.test(sql)
+          ? Promise.reject(new NotionTransientError("the worker died here"))
+          : db.query(sql, params),
+    } as unknown as pg.Pool;
+    await expect(executeAction(dying, deps(notion), { actionId, userId })).rejects.toThrow();
+    // Second life.
+    expect(await executeAction(db, deps(notion), { actionId, userId }, 2)).toBe("done");
+    expect(notion.createCalls).toBe(1);
+  });
+
+  it("still retries when the page was not created", async () => {
+    const notion = new FakeNotion();
+    notion.failCreatesRemaining = 1;
+    const actionId = await makeAction();
+    await expect(executeAction(db, deps(notion), { actionId, userId })).rejects.toThrow(NotionTransientError);
+    expect(await executeAction(db, deps(notion), { actionId, userId }, 2)).toBe("done");
+    expect(notion.createCalls).toBe(1);
   });
 
   it("M7: approval-time override beats the saved default; fallback is findParent", async () => {

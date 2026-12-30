@@ -119,6 +119,86 @@ export function redactText(input: string): RedactionResult {
   return { text, hits, total: hits.reduce((n, h) => n + h.count, 0) };
 }
 
+/** Names whose value is a secret whatever it looks like: `reset_token`, `X-Amz-Signature`. */
+const SECRET_WORD =
+  /(?:^|_)(?:token|secret|password|passwd|pwd|signature|sig|otp|jwt|credentials?|assertion|apikey|(?:api|access|secret|private|auth)_key|sess(?:ion)?_?id|(?:auth|reset|invite|verification|login|access)_code)$/;
+/** Names that are one only on their own: `code` is, `country_code` is not. */
+const SECRET_NAME = /^(?:code|key|auth|authorization|pass|pin|sid|session|nonce|ticket|hmac|card|cvv|cvc|ssn|iban)$/;
+const URL_MARK = "REDACTED";
+
+const decode = (part: string): string => {
+  try {
+    return decodeURIComponent(part.replace(/\+/g, " "));
+  } catch {
+    return part;
+  }
+};
+
+/**
+ * Hides the secrets an address carries (reset and magic links, OAuth answers,
+ * signed files, user:password@) and any e-mail or key inside it. Everything
+ * else stays byte for byte, so the link still opens the page. Long numeric ids
+ * are not treated as cards: one in ten would pass the card check.
+ */
+export function redactUrl(url: string, tally?: Map<RedactionType, number>): string {
+  try {
+    new URL(url);
+  } catch {
+    return redactDeep(url, tally);
+  }
+  const hide = (type: RedactionType): string => {
+    tally?.set(type, (tally.get(type) ?? 0) + 1);
+    return URL_MARK;
+  };
+  const found = (part: string): RedactionType | undefined =>
+    findSensitiveRanges(decode(part)).find((range) => range.type !== "card")?.type;
+  const path = (text: string): string =>
+    text
+      .split("/")
+      .map((segment) => {
+        const type = found(segment);
+        return type ? hide(type) : segment;
+      })
+      .join("/");
+  const params = (text: string): string => {
+    const pairs = text.split("&").map((pair) => {
+      const at = pair.indexOf("=");
+      if (at < 0) return { raw: pair, name: "", value: "" };
+      const name = decode(pair.slice(0, at))
+        .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "_");
+      return { raw: pair, name, value: pair.slice(at + 1), prefix: pair.slice(0, at + 1) };
+    });
+    // `state` is an OAuth secret next to a code; on its own it is a filter.
+    const oauth = pairs.some((p) => p.name === "code" || p.name.endsWith("_token"));
+    return pairs
+      .map(({ raw, name, value, prefix }) => {
+        if (!value || value === URL_MARK) return raw;
+        const named =
+          (SECRET_WORD.test(name) && !name.endsWith("page_token")) ||
+          SECRET_NAME.test(name) ||
+          (oauth && name === "state");
+        const type = found(value) ?? (named ? "api_key" : undefined);
+        return type ? prefix + hide(type) : raw;
+      })
+      .join("&");
+  };
+
+  const [, base = "", query, hash] = /^([^?#]*)(\?[^#]*)?(#[\s\S]*)?$/.exec(url) ?? [];
+  const [, origin = "", rest = ""] = /^([a-z][a-z0-9+.-]*:(?:\/\/[^/]*)?)([\s\S]*)$/i.exec(base) ?? [];
+  const user = origin.lastIndexOf("@");
+  if (user >= 0) hide("api_key");
+  const host = user >= 0 ? origin.slice(0, origin.indexOf("//") + 2) + origin.slice(user + 1) : origin;
+  const [route = "", ...routeQuery] = (hash ?? "").split("?"); // "#/reset?token=…"
+  const fragment = routeQuery.length
+    ? `${path(route)}?${params(routeQuery.join("?"))}`
+    : route.includes("=")
+      ? `#${params(route.slice(1))}`
+      : path(route);
+  return host + path(rest) + (query ? `?${params(query.slice(1))}` : "") + fragment;
+}
+
 /** Redact every string field of a JSON-ish value in place (returns a copy). */
 export function redactDeep<T>(value: T, tally?: Map<RedactionType, number>): T {
   if (typeof value === "string") {

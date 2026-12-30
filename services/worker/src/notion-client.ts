@@ -31,6 +31,14 @@ export interface NotionClient {
      * attached as image blocks after the content sections. */
     mediaUploadIds?: string[],
   ): Promise<CreatedNotionPage>;
+  /** The page an earlier attempt made for this action, if Notion has it: a
+   * create whose answer was lost looks the same as one that never happened. */
+  findCreatedPage(
+    token: string,
+    parent: Pick<NotionParent, "type" | "id">,
+    actionId: string,
+    since: Date,
+  ): Promise<CreatedNotionPage | null>;
   /** M9: live property schema of a database (name → type). */
   getDatabaseProperties(token: string, databaseId: string): Promise<Map<string, string>>;
   /** M10: push one media file into the workspace via Notion's File Upload
@@ -52,6 +60,10 @@ export class NotionTransientError extends Error {
 }
 
 const NOTION_VERSION = "2022-06-28";
+const CALL_TIMEOUT_MS = 30_000;
+const UPLOAD_TIMEOUT_MS = 60_000;
+/** Notion rounds created_time down to the minute; the rest is clock drift. */
+const CREATED_TIME_MARGIN_MS = 5 * 60_000;
 
 export class HttpNotionClient implements NotionClient {
   private async call(
@@ -62,6 +74,7 @@ export class HttpNotionClient implements NotionClient {
     let res: Response;
     try {
       res = await fetch(`https://api.notion.com/v1${path}`, {
+        signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
         method: body ? "POST" : "GET",
         headers: {
           authorization: `Bearer ${token}`,
@@ -80,7 +93,54 @@ export class HttpNotionClient implements NotionClient {
       // 4xx: bad token / revoked access / invalid parent — retrying won't help.
       throw new Error(`notion rejected the request (${res.status})`);
     }
-    return (await res.json()) as Record<string, unknown>;
+    try {
+      return (await res.json()) as Record<string, unknown>;
+    } catch (err) {
+      throw new NotionTransientError(`notion answer cut short: ${(err as Error).message}`);
+    }
+  }
+
+  async findCreatedPage(
+    token: string,
+    parent: Pick<NotionParent, "type" | "id">,
+    actionId: string,
+    since: Date,
+  ): Promise<CreatedNotionPage | null> {
+    const from = since.getTime() - CREATED_TIME_MARGIN_MS;
+    let cursor: string | undefined;
+    do {
+      const body =
+        parent.type === "database_id"
+          ? await this.call(token, `/databases/${parent.id}/query`, {
+              filter: {
+                timestamp: "created_time",
+                created_time: { on_or_after: new Date(from).toISOString() },
+              },
+              page_size: 100,
+              ...(cursor ? { start_cursor: cursor } : {}),
+            })
+          : await this.call(
+              token,
+              `/blocks/${parent.id}/children?page_size=100${cursor ? `&start_cursor=${cursor}` : ""}`,
+            );
+      for (const item of (body.results as Array<Record<string, unknown>>) ?? []) {
+        if (parent.type === "page_id" && item.type !== "child_page") continue;
+        if (!(Date.parse(String(item.created_time)) >= from)) continue;
+        // The page's privacy note names the action it was made for.
+        const blocks = await this.call(token, `/blocks/${item.id as string}/children?page_size=100`);
+        if (JSON.stringify(blocks.results ?? []).includes(`action ${actionId}`)) {
+          return {
+            id: item.id as string,
+            url:
+              typeof item.url === "string"
+                ? item.url
+                : `https://www.notion.so/${(item.id as string).replace(/-/g, "")}`,
+          };
+        }
+      }
+      cursor = body.has_more ? (body.next_cursor as string) : undefined;
+    } while (cursor);
+    return null;
   }
 
   async getDatabaseProperties(token: string, databaseId: string): Promise<Map<string, string>> {
@@ -124,6 +184,7 @@ export class HttpNotionClient implements NotionClient {
       const form = new FormData();
       form.append("file", new Blob([new Uint8Array(data)], { type: contentType }), filename);
       res = await fetch(`https://api.notion.com/v1/file_uploads/${uploadId}/send`, {
+        signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
         method: "POST",
         headers: {
           authorization: `Bearer ${token}`,

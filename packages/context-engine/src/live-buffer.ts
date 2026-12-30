@@ -70,11 +70,20 @@ export class LiveBuffer {
   addText(text: string, now: number): void {
     const trimmed = text.trim();
     if (!trimmed) return;
-    // Skip if identical to the latest snippet (pages rarely change per tick).
-    const lastText = [...this.entries].reverse().find((e) => e.kind === "text");
-    if (lastText && (lastText as TextEntry).text === trimmed) return;
+    // Same text as the latest snippet (pages rarely change per tick): it is
+    // still on screen now, so it counts from now. Keeping the first date let
+    // the window evict it and left questions without the page's text.
+    const last = [...this.entries].reverse().find((e) => e.kind === "text");
+    if (last && (last as TextEntry).text === trimmed) {
+      this.entries.splice(this.entries.indexOf(last), 1);
+    }
     this.entries.push({ kind: "text", at: now, text: trimmed, bytes: trimmed.length });
     this.evict(now);
+  }
+
+  /** The user asked for more privacy: frames taken before no longer comply. */
+  dropFrames(): void {
+    this.entries = this.entries.filter((e) => e.kind !== "frame");
   }
 
   addQa(exchange: LiveQaExchange): void {

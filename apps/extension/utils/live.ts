@@ -1,4 +1,4 @@
-import { framesAllowed, LiveBuffer, type CaptureMode } from "@nova/context-engine";
+import { framesAllowed, isStricter, LiveBuffer, type CaptureMode } from "@nova/context-engine";
 import {
   LIVE_LIMITS,
   type LiveAnswerRating,
@@ -84,7 +84,16 @@ export class LiveSession {
   onUpdate: (() => void) | null = null;
   onExpired: (() => void) | null = null;
   onSurfaceLost: ((reason: SurfaceLostReason) => void) | null = null;
-  captureMode: CaptureMode = "full";
+  private captureMode: CaptureMode = "full";
+
+  /** Applies at once: frames already buffered under a looser setting go. */
+  setCaptureMode(mode: CaptureMode): void {
+    const stricter = isStricter(mode, this.captureMode);
+    this.captureMode = mode;
+    if (!stricter) return;
+    this.buffer?.dropFrames();
+    this.onUpdate?.();
+  }
 
   get active(): boolean {
     return this.buffer !== null;
@@ -229,6 +238,7 @@ export class LiveSession {
     if (!buffer || this.windowId == null) return false;
     if (buffer.expired(Date.now())) return false;
     if (!framesAllowed(this.captureMode)) return false; // text-only mode: no frames
+    const mode = this.captureMode;
     let added = false;
     try {
       // captureVisibleTab photographs whatever tab the window shows, so the
@@ -258,9 +268,10 @@ export class LiveSession {
         raw,
         LIVE_FRAME_MAX_WIDTH,
         LIVE_FRAME_QUALITY,
-        this.captureMode === "blurred",
+        mode === "blurred",
       );
       if (this.buffer !== buffer) return false;
+      if (isStricter(this.captureMode, mode)) return false; // changed meanwhile
       buffer.addFrame(small, Date.now());
       this.lastError = null;
       added = true;

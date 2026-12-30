@@ -340,20 +340,103 @@ describe.skipIf(!databaseUrl || !redisUrl)("enrichment worker (integration)", ()
     await queue.close();
   }, 30_000);
 
+  it("keeps the user's correction made while the model was thinking", async () => {
+    const momentId = await createMoment("compare these widgets");
+    const { rows: projects } = await db.query(
+      `INSERT INTO projects (user_id, name) VALUES ($1, 'Corrected') RETURNING id`,
+      [userId],
+    );
+    const corrected = { action_type: "remember", summary: "just keep it", parser: "heuristic" };
+    const slow = {
+      enrich: async () => {
+        // The user edits the note and links the project before the model answers.
+        await db.query(
+          `UPDATE context_moments SET intent_text = 'just keep it', intent_parsed = $2, project_id = $3 WHERE id = $1`,
+          [momentId, JSON.stringify(corrected), projects[0].id],
+        );
+        return {
+          summary: "Widgets", tags: ["widgets"], entities: [], priority_signal: "high",
+          action_candidates: [{ title: "Compare widgets", detail: null, action_type: "nova_task", risk_tier: 0 }],
+          refined_action_type: "create_task", provider: "llm", model: "test-model",
+        };
+      },
+    } as unknown as AnthropicEnricher;
+    await enrichMoment(db, { enricher: slow, embedder: null }, momentId);
+    const { rows } = await db.query(
+      `SELECT m.intent_parsed, a.project_id FROM context_moments m JOIN actions a ON a.moment_id = m.id WHERE m.id = $1`,
+      [momentId],
+    );
+    expect(rows).toEqual([{ intent_parsed: corrected, project_id: projects[0].id }]);
+  });
+
+  it("a job delivered twice does not undo the version the user chose", async () => {
+    const env = loadEnv({ DATABASE_URL: databaseUrl, REDIS_URL: redisUrl });
+    const queue = new Queue(QUEUE, { connection: { url: redisUrl! } });
+    const momentId = await createMoment("compare widget vendors");
+    await enrichMoment(db, { enricher: null, embedder: null }, momentId);
+    await db.query("UPDATE context_moments SET summary = 'the one I chose' WHERE id = $1", [momentId]);
+    const worker = startWorker({ env, pool: db, deps: { enricher: null, embedder: null }, queueName: QUEUE });
+    const done = new Promise<void>((resolve) =>
+      worker.on("completed", (job) => job.data.momentId === momentId && resolve()),
+    );
+    await queue.add("enrich", { momentId, userId });
+    await done;
+    const { rows } = await db.query(
+      `SELECT summary, (SELECT count(*)::int FROM enrichment_versions v WHERE v.moment_id = m.id) AS versions
+       FROM context_moments m WHERE id = $1`,
+      [momentId],
+    );
+    expect(rows).toEqual([{ summary: "the one I chose", versions: 1 }]);
+    await worker.close();
+    await queue.close();
+  }, 30_000);
+
+  it("keeps the summary when only the vector could not be made", async () => {
+    const env = loadEnv({ DATABASE_URL: databaseUrl, REDIS_URL: redisUrl });
+    const queue = new Queue(QUEUE, { connection: { url: redisUrl! } });
+    let calls = 0;
+    const down: EmbeddingProvider = {
+      name: "down",
+      model: "down-embed",
+      dimensions: 1536,
+      embed: () => {
+        calls += 1;
+        return Promise.reject(new Error("permanent outage"));
+      },
+    };
+    const worker = startWorker({ env, pool: db, deps: { enricher: null, embedder: down }, queueName: QUEUE });
+    const momentId = await createMoment("research without vectors");
+    const done = new Promise<void>((resolve) =>
+      worker.on("completed", (job) => job.data.momentId === momentId && resolve()),
+    );
+    await queue.add("enrich", { momentId, userId }, { attempts: 2, backoff: { type: "fixed", delay: 50 } });
+    await done;
+    expect(calls).toBe(2); // every attempt tried
+    const { rows } = await db.query(
+      "SELECT enrichment_status, summary, enrichment->'embedded' AS embedded FROM context_moments WHERE id = $1",
+      [momentId],
+    );
+    expect(rows[0]).toMatchObject({ enrichment_status: "completed", embedded: false });
+    expect(rows[0].summary).toBeTruthy();
+    await worker.close();
+    await queue.close();
+  }, 15_000);
+
   it("marks failed only after the final attempt", async () => {
     const env = loadEnv({ DATABASE_URL: databaseUrl, REDIS_URL: redisUrl });
     const queue = new Queue(QUEUE, { connection: { url: redisUrl! } });
 
-    const alwaysFailing: EmbeddingProvider = {
-      name: "down",
-      model: "down-embed",
-      dimensions: 1536,
-      embed: () => Promise.reject(new Error("permanent outage")),
-    };
+    // The result itself cannot be written.
+    const alwaysFailing = {
+      query: (sql: string, params?: unknown[]) =>
+        /INSERT INTO enrichment_versions/.test(sql)
+          ? Promise.reject(new Error("permanent outage"))
+          : db.query(sql, params),
+    } as unknown as pg.Pool;
     const worker = startWorker({
       env,
-      pool: db,
-      deps: { enricher: null, embedder: alwaysFailing },
+      pool: alwaysFailing,
+      deps: { enricher: null, embedder: null },
       queueName: QUEUE,
     });
     await worker.waitUntilReady();

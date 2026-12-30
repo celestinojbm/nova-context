@@ -60,6 +60,25 @@ export async function loadSettings(): Promise<ExtensionSettings> {
   return { ...DEFAULTS, ...stored } as ExtensionSettings;
 }
 
+/** What a chrome.storage change says about the settings, or null if nothing:
+ * another window's panel (each has its own) or an expired session made it. */
+export function changedSettings(
+  changes: Record<string, chrome.storage.StorageChange>,
+): Partial<ExtensionSettings> | null {
+  const names = (Object.keys(DEFAULTS) as Array<keyof ExtensionSettings>).filter((k) => k in changes);
+  if (!names.length) return null;
+  return Object.fromEntries(names.map((k) => [k, changes[k]!.newValue ?? DEFAULTS[k]]));
+}
+
+/** Whether the change is to another account, or to none. A session that only
+ * expired is not: the same person will pair again. */
+export function isOtherAccount(changes: Record<string, chrome.storage.StorageChange>): boolean {
+  return (["accountEmail", "apiUrl"] as const).some((k) => {
+    const change = changes[k];
+    return !!change && (change.oldValue ?? DEFAULTS[k]) !== (change.newValue ?? DEFAULTS[k]);
+  });
+}
+
 export async function saveSettings(settings: ExtensionSettings): Promise<void> {
   await chrome.storage.local.set(settings);
 }

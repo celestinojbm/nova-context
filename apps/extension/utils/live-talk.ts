@@ -2,7 +2,8 @@ import { liveAnswerRequestSchema } from "@nova/schema";
 import type { PushToTalkRecorder } from "./voice.js";
 
 /**
- * Push-to-talk for Live Context Mode (docs/MVP_SCOPE.md §3, point 11). Owns
+ * Push-to-talk for Live Context Mode (docs/MVP_SCOPE.md §3, point 11) and for
+ * the note of a capture. Owns
  * one hold of the talk button: open the mic, record while held, transcribe
  * on release, hand over the text. No React and no chrome.*.
  *
@@ -24,6 +25,8 @@ export interface LiveTalkDeps {
   onPhase: (phase: LiveTalkPhase) => void;
   onTranscript: (transcript: string) => void;
   onNotice: (message: string) => void;
+  /** Longest hold; a question by default. */
+  maxMs?: number;
 }
 
 export class LiveTalk {
@@ -52,7 +55,7 @@ export class LiveTalk {
       return;
     }
     this.setPhase("listening");
-    this.maxTimer = setTimeout(() => void this.release(), LIVE_TALK_MAX_MS);
+    this.maxTimer = setTimeout(() => void this.release(), this.deps.maxMs ?? LIVE_TALK_MAX_MS);
   }
 
   /** Button up (or the hold was interrupted). */

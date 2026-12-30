@@ -4,13 +4,14 @@ import type { LiveSessionState, SurfaceLostReason } from "../../utils/live.js";
 import { LiveSession } from "../../utils/live.js";
 import {
   fetchProjects,
-  postMoment,
   trackEvent,
   transcribeAudio,
   type ExtensionSettings,
 } from "../../utils/api.js";
 import { LiveTalk, routeTranscript, type LiveTalkPhase } from "../../utils/live-talk.js";
+import { newUnsaved, sendUnsaved, type UnsavedMoment } from "../../utils/unsaved-moment.js";
 import { PushToTalkRecorder } from "../../utils/voice.js";
+import { TalkButton } from "./TalkButton.js";
 
 /**
  * Live Context Mode v0 UI. Explicit start/stop, always-visible recording
@@ -27,9 +28,13 @@ const SURFACE_LOST_MESSAGE: Record<SurfaceLostReason, string> = {
 
 export function LivePanel({
   settings,
+  onUnsaved,
   onExit,
 }: {
   settings: ExtensionSettings;
+  /** A moment the user asked to save and Nova has not confirmed. The app keeps
+   * it: this panel, and the buffer it came from, may be gone by then. */
+  onUnsaved: (moment: UnsavedMoment) => void;
   onExit: (message: string | null) => void;
 }) {
   const sessionRef = useRef<LiveSession | null>(null);
@@ -37,6 +42,11 @@ export function LivePanel({
   const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const clearMessages = () => {
+    setNotice(null);
+    setProblem(null);
+  };
   const [projects, setProjects] = useState<Array<{ id: string; name: string }>>([]);
   const [projectId, setProjectId] = useState("");
   const [, forceTick] = useState(0);
@@ -51,7 +61,7 @@ export function LivePanel({
 
   useEffect(() => {
     const session = new LiveSession();
-    session.captureMode = settings.captureMode;
+    session.setCaptureMode(settings.captureMode);
     sessionRef.current = session;
     session.onUpdate = () => setState(session.state());
     session.onExpired = () => {
@@ -84,6 +94,10 @@ export function LivePanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => {
+    sessionRef.current?.setCaptureMode(settings.captureMode);
+  }, [settings.captureMode]);
+
   const talkRef = useRef<LiveTalk | null>(null);
   const [talkPhase, setTalkPhase] = useState<LiveTalkPhase>("idle");
   // The transcript arrives seconds after the press: it must meet the panel as
@@ -101,7 +115,7 @@ export function LivePanel({
       transcribe: async (clip) => (await transcribeAudio(settings, clip)).transcript,
       onPhase: setTalkPhase,
       onTranscript: (transcript) => onTranscriptRef.current(transcript),
-      onNotice: setNotice,
+      onNotice: setProblem,
     });
     talkRef.current = talk;
     // However the session ends, the panel unmounts: the mic closes with it.
@@ -113,7 +127,7 @@ export function LivePanel({
 
   function onTalkStart() {
     if (talkBlocked) return;
-    setNotice(null);
+    clearMessages();
     void talkRef.current?.press();
   }
 
@@ -124,18 +138,33 @@ export function LivePanel({
   const session = sessionRef.current;
   const live = session?.state() ?? state;
 
+  // The log is short: without this, from the second or third answer on, the new
+  // one lands below its edge and nothing seems to have happened.
+  const logRef = useRef<HTMLDivElement>(null);
+  const answers = live?.qa.length ?? 0;
+  useEffect(() => {
+    const last = logRef.current?.lastElementChild;
+    if (!answers || !(last instanceof HTMLElement) || !logRef.current) return;
+    const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    logRef.current.scrollTo({ top: last.offsetTop - logRef.current.offsetTop, behavior: calm ? "auto" : "smooth" });
+  }, [answers]);
+
   async function saveMoment(note: string) {
     if (!session) return;
     setBusy(true);
-    setNotice(null);
+    clearMessages();
+    const moment = newUnsaved(
+      session.buildSaveRequest(note, projectId || null),
+      settings.captureMode,
+    );
     try {
-      const body = session.buildSaveRequest(note, projectId || null);
-      const created = await postMoment(settings, body);
+      const created = await sendUnsaved(settings, moment);
       setNotice(
         `Moment saved${created.task ? ` — task “${created.task.title}” created` : ""}. Session continues.`,
       );
     } catch (err) {
-      setNotice(`Save failed: ${(err as Error).message}`);
+      onUnsaved(moment);
+      setProblem(`Not saved yet: ${(err as Error).message}`);
     } finally {
       setBusy(false);
     }
@@ -155,12 +184,12 @@ export function LivePanel({
       return;
     }
     setBusy(true);
-    setNotice(null);
+    clearMessages();
     try {
       await session.ask(settings, text);
       setState(session.state());
     } catch (err) {
-      setNotice((err as Error).message);
+      setProblem((err as Error).message);
       // Not answered: give it back to retry, unless the box is in use again.
       setQuestion((current) => (current.trim() ? current : text));
     } finally {
@@ -170,11 +199,11 @@ export function LivePanel({
 
   async function onRate(answerId: string, rating: LiveAnswerRating) {
     if (!session) return;
-    setNotice(null);
+    clearMessages();
     try {
       await session.rate(settings, answerId, rating);
     } catch (err) {
-      setNotice((err as Error).message);
+      setProblem((err as Error).message);
     }
   }
 
@@ -201,7 +230,7 @@ export function LivePanel({
       </div>
       {live.lastError && <div className="disclosure">{live.lastError}</div>}
 
-      <div className="qa-log">
+      <div className="qa-log" ref={logRef} role="log" aria-label="Answers">
         {live.qa.length === 0 && (
           <div className="muted-small">
             Ask about what you're watching — answers use only the live buffer.
@@ -232,35 +261,14 @@ export function LivePanel({
         ))}
       </div>
 
-      <div className="row">
-        <button
-          className={`talk${talkPhase === "listening" ? " talking" : ""}`}
-          onPointerDown={(e) => {
-            if (e.button !== 0) return;
-            // Capture: the release arrives even if the pointer left the button.
-            e.currentTarget.setPointerCapture(e.pointerId);
-            onTalkStart();
-          }}
-          onPointerUp={onTalkStop}
-          onPointerCancel={onTalkStop}
-          onKeyDown={(e) => {
-            if ((e.key === " " || e.key === "Enter") && !e.repeat) onTalkStart();
-          }}
-          onKeyUp={(e) => {
-            if (e.key === " " || e.key === "Enter") onTalkStop();
-          }}
-          onBlur={onTalkStop}
-          onContextMenu={(e) => e.preventDefault()}
-          // Not `disabled`: that drops the focus, and a keyboard user would have
-          // to find the button again after every question.
-          aria-disabled={talkBlocked}
-          title="Hold to talk"
-        >
-          {talkPhase === "listening" ? "● Listening… release to ask" : "🎤 Hold to ask"}
-        </button>
-        {talkPhase === "starting" && <span className="meta">Opening the microphone…</span>}
-        {talkPhase === "transcribing" && <span className="meta">Transcribing…</span>}
-      </div>
+      <TalkButton
+        phase={talkPhase}
+        blocked={talkBlocked}
+        label="🎤 Hold to ask"
+        listeningLabel="● Listening… release to ask"
+        onStart={onTalkStart}
+        onStop={onTalkStop}
+      />
       <textarea
         rows={2}
         placeholder='Ask a question, or type "save this"…'
@@ -298,7 +306,8 @@ export function LivePanel({
           End session
         </button>
       </div>
-      {notice && <div className="success">{notice}</div>}
+      {notice && <div className="success" role="status">{notice}</div>}
+      {problem && <div className="error" role="alert">{problem}</div>}
       <div className="disclosure">
         The live buffer stays on this device and is destroyed when the session
         ends. Questions send a small redacted slice (recent frames + visible

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { redactDeep } from "@nova/context-engine";
+import { redactDeep, redactUrl } from "@nova/context-engine";
 import type { LiveQaProvider } from "@nova/model-router";
 import {
   liveAnswerRatingRequestSchema,
@@ -68,6 +68,9 @@ export function registerM3Routes(app: FastifyInstance, deps: M3RouteDeps): void 
           question: parsed.data.question,
           context: {
             ...parsed.data.context,
+            url: parsed.data.context.url
+              ? redactUrl(parsed.data.context.url)
+              : parsed.data.context.url,
             title: parsed.data.context.title
               ? redactDeep(parsed.data.context.title)
               : parsed.data.context.title,
@@ -172,6 +175,22 @@ export function registerM3Routes(app: FastifyInstance, deps: M3RouteDeps): void 
       momentConditions.push(`captured_at <= $${momentParams.length}`);
     }
 
+    // Tasks and actions follow the same scope as the moments: an export of one
+    // project must not carry the titles and notes of the others.
+    const scope = (table: string) => {
+      const conditions = [`${table}.user_id = $1`];
+      const params: unknown[] = [userId];
+      const add = (value: unknown) => params.push(value);
+      if (query.data.project_id) {
+        conditions.push(`${table}.project_id = $${add(query.data.project_id)}`);
+      }
+      if (query.data.from) conditions.push(`${table}.created_at >= $${add(query.data.from.toISOString())}`);
+      if (query.data.to) conditions.push(`${table}.created_at <= $${add(query.data.to.toISOString())}`);
+      return { where: conditions.join(" AND "), params };
+    };
+    const taskScope = scope("tasks");
+    const actionScope = scope("actions");
+
     const [moments, tasks, actions, projects] = await Promise.all([
       db.query(
         `SELECT ${momentColumns} FROM context_moments
@@ -180,18 +199,19 @@ export function registerM3Routes(app: FastifyInstance, deps: M3RouteDeps): void 
       ),
       db.query(
         `SELECT id, project_id, moment_id, title, notes, priority, status, created_at, completed_at
-         FROM tasks WHERE user_id = $1 ORDER BY created_at ASC`,
-        [userId],
+         FROM tasks WHERE ${taskScope.where} ORDER BY created_at ASC`,
+        taskScope.params,
       ),
       db.query(
         `SELECT id, moment_id, project_id, action_type, risk_tier, status, payload, result, created_at
-         FROM actions WHERE user_id = $1 ORDER BY created_at ASC`,
-        [userId],
+         FROM actions WHERE ${actionScope.where} ORDER BY created_at ASC`,
+        actionScope.params,
       ),
       db.query(
         `SELECT id, name, description, created_at FROM projects
-         WHERE user_id = $1 AND archived = false ORDER BY created_at ASC`,
-        [userId],
+         WHERE user_id = $1 AND archived = false AND ($2::uuid IS NULL OR id = $2)
+         ORDER BY created_at ASC`,
+        [userId, query.data.project_id ?? null],
       ),
     ]);
     await db.query(

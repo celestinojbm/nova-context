@@ -142,7 +142,7 @@ export type ImageRedactionReport = z.infer<typeof imageRedactionReportSchema>;
  *   null.
  *
  * This is enforced in three independent places (defence in depth):
- *   1. MediaService.storeMomentImages — refuses to persist a non-safe blob;
+ *   1. MediaService.putImages — refuses to persist a non-safe blob;
  *   2. MediaService.getMedia          — the direct /v1/media/:id read;
  *   3. MediaService.exportForMoments  — legacy + account export data URLs;
  * plus the adapter gate (@nova/context-engine/media-gate) which already

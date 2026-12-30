@@ -1,8 +1,13 @@
 import type { Metadata } from "next";
-import type { ReactNode } from "react";
+import { Suspense, type ReactNode } from "react";
 import type { MeResponse } from "@nova/schema";
+import { ActionFailure } from "./components/ActionFailure";
+import { Settle } from "./components/Settle";
+import { SiteNav } from "./components/SiteNav";
+import { SubmitButton } from "./components/SubmitButton";
 import { API_URL, sessionToken } from "./lib/api";
 import { logoutAction } from "./lib/auth-actions";
+import { PAGE_TURN } from "./lib/page-turn";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -32,24 +37,16 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
   return (
     <html lang="en">
       <body>
+        <script dangerouslySetInnerHTML={{ __html: PAGE_TURN }} />
         <header className="site-header">
           <strong>Nova Context</strong>
           {user ? (
             <>
-              <nav className="site-nav">
-                <a href="/">Timeline</a>
-                <a href="/review">Review</a>
-                <a href="/tasks">Tasks</a>
-                <a href="/projects">Projects</a>
-                <a href="/approvals">Approvals</a>
-                <a href="/audit">Audit</a>
-                <a href="/status">Status</a>
-                <a href="/settings">Settings</a>
-              </nav>
+              <SiteNav />
               <div className="session-chip">
                 <span className="muted">{user.display_name ?? user.email}</span>
                 <form action={logoutAction}>
-                  <button type="submit">Sign out</button>
+                  <SubmitButton>Sign out</SubmitButton>
                 </form>
               </div>
             </>
@@ -57,7 +54,12 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
             <span className="muted">private alpha</span>
           )}
         </header>
-        <main>{children}</main>
+        <Settle>
+          <Suspense>
+            <ActionFailure />
+          </Suspense>
+          {children}
+        </Settle>
       </body>
     </html>
   );

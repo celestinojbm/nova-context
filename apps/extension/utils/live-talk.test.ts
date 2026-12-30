@@ -39,6 +39,28 @@ function setup() {
 }
 
 describe("LiveTalk", () => {
+  it("lets a note run longer than a question, and still not for ever", async () => {
+    vi.useFakeTimers();
+    const recorder = {
+      start: vi.fn(async () => {}),
+      stop: vi.fn(async (): Promise<Blob | null> => clip),
+      release: vi.fn(),
+    };
+    const talk = new LiveTalk({
+      recorder,
+      transcribe: async () => "note",
+      onPhase: () => {},
+      onTranscript: () => {},
+      onNotice: () => {},
+      maxMs: 5 * 60_000,
+    });
+    await talk.press();
+    await vi.advanceTimersByTimeAsync(LIVE_TALK_MAX_MS + 1);
+    expect(recorder.stop).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+    expect(recorder.stop).toHaveBeenCalledTimes(1);
+  });
+
   beforeEach(() => void vi.useFakeTimers());
   afterEach(() => void vi.useRealTimers());
 

@@ -3,6 +3,7 @@ import { postMoment, DEFAULT_EXTENSION_SETTINGS } from "./api";
 import type { CaptureDraft } from "./capture";
 import {
   clearPending,
+  complyWithMode,
   keepPending,
   loadPending,
   newPending,
@@ -34,6 +35,40 @@ beforeEach(() => {
       },
       local: { set: async () => undefined },
     },
+  });
+});
+
+describe("a privacy setting changed with a capture on screen", () => {
+  const blur = async (url: string) => `${url}+blurred`;
+  const shot = (mode?: "full" | "blurred" | "text_only") =>
+    newPending({ ...draft, screenshotDataUrl: "img", ...(mode ? { captureMode: mode } : {}) });
+
+  it("blurs or drops the image already taken, and never the other way round", async () => {
+    expect((await complyWithMode(shot("full"), "blurred", blur)).draft.screenshotDataUrl).toBe("img+blurred");
+    expect((await complyWithMode(shot("blurred"), "text_only", blur)).draft.screenshotDataUrl).toBeNull();
+    expect((await complyWithMode(shot(), "text_only", blur)).draft.screenshotDataUrl).toBeNull();
+    for (const [taken, now] of [["full", "full"], ["blurred", "full"], ["text_only", "blurred"]] as const) {
+      const p = shot(taken);
+      expect(await complyWithMode(p, now, blur)).toBe(p);
+    }
+  });
+
+  it("is not blurred twice, and is dropped if it cannot be blurred", async () => {
+    const once = await complyWithMode(shot("full"), "blurred", blur);
+    expect(await complyWithMode(once, "blurred", blur)).toBe(once);
+    const failed = await complyWithMode(shot("full"), "blurred", async () => {
+      throw new Error("decode failed");
+    });
+    expect(failed.draft.screenshotDataUrl).toBeNull();
+  });
+
+  it("gets a new key if it was sent before: Nova may hold the one with the image", async () => {
+    const fresh = shot("full");
+    expect((await complyWithMode(fresh, "text_only", blur)).key).toBe(fresh.key);
+    const tried = readyToSend(fresh);
+    const next = await complyWithMode(tried, "text_only", blur);
+    expect(next.key).not.toBe(tried.key);
+    expect(readyToSend(next).key).toBe(next.key);
   });
 });
 

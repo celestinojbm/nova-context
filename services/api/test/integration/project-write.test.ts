@@ -290,6 +290,51 @@ describe.skipIf(!databaseUrl)("project write + moment PATCH", () => {
       expect(mem.rows[0].local_only).toBe(false);
     });
 
+    it("al revincular, los recuerdos cambian de espacio con el momento: un token del proyecto anterior deja de verlos", async () => {
+      const from = (await createProject(alice, { name: "Origen" })).json().id as string;
+      const to = (await createProject(alice, { name: "Destino" })).json().id as string;
+      await alice.inject({ method: "GET", url: "/v1/namespaces" }); // crea los espacios
+      const id = await captureMoment(alice, { project_id: from });
+      const space = async (project: string | null) =>
+        (
+          await db.query(
+            project
+              ? "SELECT id FROM memory_namespaces WHERE user_id = $1 AND project_id = $2"
+              : "SELECT id FROM memory_namespaces WHERE user_id = $1 AND slug = 'default'",
+            project ? [alice.userId, project] : [alice.userId],
+          )
+        ).rows[0].id as string;
+      await db.query(
+        `INSERT INTO memory_items (user_id, moment_id, layer, content, namespace_id)
+         VALUES ($1, $2, 'semantic', 'hecho que se muda', $3)`,
+        [alice.userId, id, await space(from)],
+      );
+      const where = async () =>
+        (await db.query("SELECT namespace_id FROM memory_items WHERE moment_id = $1", [id])).rows[0].namespace_id;
+
+      await alice.inject({ method: "PATCH", url: `/v1/context/moments/${id}`, payload: { project_id: to } });
+      expect(await where()).toBe(await space(to));
+      await alice.inject({ method: "PATCH", url: `/v1/context/moments/${id}`, payload: { project_id: null } });
+      expect(await where()).toBe(await space(null));
+    });
+
+    it("al revincular a un proyecto recién creado, también", async () => {
+      const id = await captureMoment(alice);
+      await db.query(
+        `INSERT INTO memory_items (user_id, moment_id, layer, content, namespace_id)
+         SELECT $1, $2, 'semantic', 'hecho suelto', id FROM memory_namespaces WHERE user_id = $1 AND slug = 'default'`,
+        [alice.userId, id],
+      );
+      const fresh = (await createProject(alice, { name: "Recién creado" })).json().id as string;
+      await alice.inject({ method: "PATCH", url: `/v1/context/moments/${id}`, payload: { project_id: fresh } });
+      const { rows } = await db.query(
+        `SELECT n.project_id FROM memory_items mi LEFT JOIN memory_namespaces n ON n.id = mi.namespace_id
+         WHERE mi.moment_id = $1`,
+        [id],
+      );
+      expect(rows).toEqual([{ project_id: fresh }]);
+    });
+
     it("aparece en /v1/audit con etiqueta legible", async () => {
       const id = await captureMoment(alice);
       await alice.inject({ method: "PATCH", url: `/v1/context/moments/${id}`, payload: { intent_text: "x" } });

@@ -1,6 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
+import { SubmitButton } from "./SubmitButton";
 
 /**
  * Destructive-action guard (M4): wraps a form submit button with a native
@@ -17,14 +18,13 @@ export function ConfirmSubmit({
   children: ReactNode;
 }) {
   return (
-    <button
-      type="submit"
+    <SubmitButton
       className={className}
       onClick={(e) => {
         if (!window.confirm(message)) e.preventDefault();
       }}
     >
       {children}
-    </button>
+    </SubmitButton>
   );
 }

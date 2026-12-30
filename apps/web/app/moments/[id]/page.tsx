@@ -7,7 +7,8 @@ import type {
 import { revalidatePath } from "next/cache";
 import { notFound, redirect } from "next/navigation";
 import { ConfirmSubmit } from "../../components/ConfirmSubmit";
-import { API_URL, apiGet, authHeaders } from "../../lib/api";
+import { SubmitButton } from "../../components/SubmitButton";
+import { API_URL, apiGet, apiSend, authHeaders } from "../../lib/api";
 
 export const dynamic = "force-dynamic";
 
@@ -24,10 +25,8 @@ async function linkMoment(formData: FormData) {
   const id = formData.get("id");
   const projectId = formData.get("project_id");
   if (typeof id !== "string" || typeof projectId !== "string") return;
-  await fetch(`${API_URL}/v1/context/moments/${id}`, {
-    method: "PATCH",
-    headers: { "content-type": "application/json", ...(await authHeaders()) },
-    body: JSON.stringify({ project_id: projectId === "" ? null : projectId }),
+  await apiSend("PATCH", `/v1/context/moments/${id}`, {
+    project_id: projectId === "" ? null : projectId,
   });
   revalidatePath(`/moments/${id}`);
   revalidatePath("/");
@@ -39,11 +38,7 @@ async function selectVersion(formData: FormData) {
   const id = formData.get("id");
   const version = Number(formData.get("version"));
   if (typeof id !== "string" || !Number.isInteger(version) || version < 1) return;
-  await fetch(`${API_URL}/v1/context/moments/${id}/enrichment/select`, {
-    method: "POST",
-    headers: { "content-type": "application/json", ...(await authHeaders()) },
-    body: JSON.stringify({ version }),
-  });
+  await apiSend("POST", `/v1/context/moments/${id}/enrichment/select`, { version });
   revalidatePath(`/moments/${id}`);
   revalidatePath("/");
 }
@@ -52,10 +47,7 @@ async function deleteMoment(formData: FormData) {
   "use server";
   const id = formData.get("id");
   if (typeof id !== "string") return;
-  await fetch(`${API_URL}/v1/context/moments/${id}`, {
-    method: "DELETE",
-    headers: await authHeaders(),
-  });
+  await apiSend("DELETE", `/v1/context/moments/${id}`);
   revalidatePath("/");
   revalidatePath("/projects");
   redirect("/");
@@ -165,7 +157,19 @@ export default async function MomentDetailPage({
       {shot ? (
         <a href={`/media/${shot.id}`} target="_blank" rel="noreferrer">
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img className="moment-detail-shot" src={`/media/${shot.id}`} alt={`Screenshot of ${title}`} />
+          <img
+            className="moment-detail-shot"
+            src={`/media/${shot.id}`}
+            alt={`Screenshot of ${title}`}
+            width={shot.width ?? undefined}
+            height={shot.height ?? undefined}
+            // The small one is already here from the timeline: it holds the place until the full one lands.
+            style={
+              shot.thumbnail_url
+                ? { backgroundImage: `url(/media/${shot.id}?variant=thumb)` }
+                : undefined
+            }
+          />
         </a>
       ) : typeof legacyShot === "string" ? (
         // eslint-disable-next-line @next/next/no-img-element
@@ -199,7 +203,7 @@ export default async function MomentDetailPage({
             ))}
           </select>
         </label>
-        <button type="submit">Save link</button>
+        <SubmitButton>Save link</SubmitButton>
       </form>
 
       {m.extracted_text && (
@@ -240,7 +244,7 @@ export default async function MomentDetailPage({
                   <form action={selectVersion} className="task-toggle">
                     <input type="hidden" name="id" value={m.id} />
                     <input type="hidden" name="version" value={v.version} />
-                    <button type="submit">Use this version</button>
+                    <SubmitButton>Use this version</SubmitButton>
                   </form>
                 )}
               </div>

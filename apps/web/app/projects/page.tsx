@@ -2,7 +2,8 @@ import type { ListProjectsResponse } from "@nova/schema";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { ConfirmSubmit } from "../components/ConfirmSubmit";
-import { API_URL, apiGet, authHeaders } from "../lib/api";
+import { SubmitButton } from "../components/SubmitButton";
+import { API_URL, apiGet, apiSend, authHeaders } from "../lib/api";
 
 export const dynamic = "force-dynamic";
 
@@ -10,10 +11,7 @@ async function deleteProject(formData: FormData) {
   "use server";
   const id = formData.get("id");
   if (typeof id !== "string") return;
-  await fetch(`${API_URL}/v1/projects/${id}?delete_moments=true`, {
-    method: "DELETE",
-    headers: await authHeaders(),
-  });
+  await apiSend("DELETE", `/v1/projects/${id}?delete_moments=true`);
   revalidatePath("/projects");
 }
 
@@ -72,7 +70,7 @@ export default async function ProjectsPage({
           <input type="checkbox" name="local_only" />
           Local only — facts stay off assistant tokens
         </label>
-        <button type="submit">Create project</button>
+        <SubmitButton>Create project</SubmitButton>
       </form>
       {error && CREATE_ERRORS[error] && (
         <div className="error-banner">{CREATE_ERRORS[error]}</div>

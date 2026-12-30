@@ -102,6 +102,8 @@ export async function downscaleDataUrl(
 export interface CaptureDraft {
   page: PageContext;
   screenshotDataUrl: string | null;
+  /** The Screenshots setting its image complies with (none = full). */
+  captureMode?: "full" | "blurred" | "text_only";
 }
 
 /** activeTab is per tab and per click on the toolbar icon (utils/toolbar.ts),

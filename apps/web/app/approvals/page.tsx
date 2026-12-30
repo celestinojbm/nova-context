@@ -4,7 +4,8 @@ import type {
   ListIntegrationsResponse,
 } from "@nova/schema";
 import { revalidatePath } from "next/cache";
-import { API_URL, apiGet, authHeaders } from "../lib/api";
+import { SubmitButton } from "../components/SubmitButton";
+import { apiGet, apiSend } from "../lib/api";
 
 export const dynamic = "force-dynamic";
 
@@ -21,11 +22,7 @@ async function decide(formData: FormData) {
     .filter((v): v is string => typeof v === "string" && v.length > 0);
   const body =
     decision === "approve" && mediaIds.length ? { media_ids: mediaIds } : undefined;
-  await fetch(`${API_URL}/v1/actions/${id}/${decision}`, {
-    method: "POST",
-    headers: { "content-type": "application/json", ...(await authHeaders()) },
-    ...(body ? { body: JSON.stringify(body) } : {}),
-  });
+  await apiSend("POST", `/v1/actions/${id}/${decision}`, body);
   revalidatePath("/approvals");
 }
 
@@ -172,15 +169,15 @@ export default async function ApprovalsPage() {
                       )}
                     </fieldset>
                   )}
-                  <button type="submit" className="approve">
+                  <SubmitButton className="approve">
                     {isNotion ? "Approve & send to Notion" : "Approve"}
-                  </button>
+                  </SubmitButton>
                 </form>
               )}
               <form action={decide}>
                 <input type="hidden" name="id" value={a.id} />
                 <input type="hidden" name="decision" value="reject" />
-                <button type="submit" className="reject">Reject</button>
+                <SubmitButton className="reject">Reject</SubmitButton>
               </form>
             </div>
           </div>

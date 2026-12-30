@@ -2,23 +2,26 @@ import { useEffect, useRef, useState } from "react";
 import { buildIntentInput, type ProjectSuggestion } from "@nova/schema";
 import { CAPTURE_MODES, type CaptureMode } from "@nova/context-engine";
 import {
+  changedSettings,
   disconnect,
   fetchProjects,
+  isOtherAccount,
   loadSettings,
   postMoment,
   saveSettings,
   SessionExpiredError,
   suggestProjectsPreview,
   trackEvent,
-  transcribeAudio,
-  TranscriptionUnavailable,
   type ExtensionSettings,
 } from "../../utils/api.js";
 import { acceptConsent, hasValidConsent, resetConsent } from "../../utils/consent.js";
 import { Connect } from "./Connect.js";
 import { Onboarding } from "./Onboarding.js";
 import {
+  CAPTURE_MAX_WIDTH,
+  CAPTURE_QUALITY,
   captureActiveTab,
+  downscaleDataUrl,
   toCreateMomentRequest,
   type CaptureDraft,
 } from "../../utils/capture.js";
@@ -30,6 +33,7 @@ import {
 } from "../../utils/capture-shortcut.js";
 import {
   clearPending,
+  complyWithMode,
   keepPending,
   loadPending,
   newPending,
@@ -38,12 +42,18 @@ import {
   type PendingCapture,
 } from "../../utils/pending-capture.js";
 import { LivePanel } from "./LivePanel.js";
-import { PushToTalkRecorder } from "../../utils/voice.js";
+import { UnsavedMoments } from "./UnsavedMoments.js";
+import type { UnsavedMoment } from "../../utils/unsaved-moment.js";
+import type { LiveTalkPhase } from "../../utils/live-talk.js";
+import { DictateNote } from "./DictateNote.js";
 
 // M1 side-panel state machine (docs/BUILD_PLAN.md §6):
 // idle → capturing → confirm-card ↔ listening → (submit) → idle.
 // Live mode arrives in M3.
 type PanelState = "idle" | "capturing" | "confirm" | "submitting" | "live";
+
+const blurImage = (dataUrl: string) =>
+  downscaleDataUrl(dataUrl, CAPTURE_MAX_WIDTH, CAPTURE_QUALITY, true);
 
 export function App() {
   const [state, setState] = useState<PanelState>("idle");
@@ -59,16 +69,15 @@ export function App() {
   // cancelled or saved meanwhile, it must not land in the next.
   const onScreen = useRef<CaptureDraft | null>(null);
   onScreen.current = draft;
+  const [unsaved, setUnsaved] = useState<UnsavedMoment[]>([]);
   const [projects, setProjects] = useState<Array<{ id: string; name: string }>>([]);
   const [suggestion, setSuggestion] = useState<ProjectSuggestion | null>(null);
   const [settings, setSettings] = useState<ExtensionSettings | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
-  const [listening, setListening] = useState(false);
-  const [transcribing, setTranscribing] = useState(false);
+  const [talkPhase, setTalkPhase] = useState<LiveTalkPhase>("idle");
   const [consented, setConsented] = useState<boolean | null>(null);
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
-  const recorderRef = useRef(new PushToTalkRecorder());
   const [shortcutRequest, setShortcutRequest] = useState<CaptureRequest | null>(null);
   const [shortcutNotice, setShortcutNotice] = useState<string | null>(null);
   // null = not known yet; "" = no key assigned.
@@ -77,22 +86,36 @@ export function App() {
   useEffect(() => {
     void loadSettings().then((s) => {
       setSettings(s);
-      if (s.deviceToken) {
-        void fetchProjects(s).then(setProjects).catch(() => setProjects([]));
-        trackEvent(s, "extension_opened");
-      }
+      trackEvent(s, "extension_opened");
     });
     void hasValidConsent().then(setConsented);
-    // authFetch clears the stored token on any 401; reflect that here so
-    // every surface converges on the Connect screen when a session dies.
+    // Every window has its own panel and storage is what they share: a privacy
+    // setting, the consent or the account changed in one applies in all. Also,
+    // authFetch clears the stored token on any 401; reflect that here so every
+    // surface converges on the Connect screen when a session dies.
     const onStorage = (
       changes: Record<string, chrome.storage.StorageChange>,
       area: string,
     ) => {
-      if (area !== "local" || !("deviceToken" in changes)) return;
-      const next = (changes.deviceToken?.newValue as string | undefined) ?? "";
-      setSettings((prev) => (prev ? { ...prev, deviceToken: next } : prev));
-      if (!next) {
+      if (area !== "local") return;
+      if ("consent" in changes) {
+        void hasValidConsent().then((valid) => {
+          setConsented(valid);
+          if (valid) return;
+          forgetUnsaved();
+          setState("idle");
+        });
+      }
+      const changed = changedSettings(changes);
+      if (!changed) return;
+      setSettings((prev) => (prev ? { ...prev, ...changed } : prev));
+      if (isOtherAccount(changes)) {
+        // What was not saved belongs to the account it was captured under.
+        forgetUnsaved();
+        setState("idle");
+      }
+      if (changed.deviceToken) setSessionNotice(null);
+      if (changed.deviceToken === "") {
         // An unsaved capture waits on its card and shows again on reconnect.
         setState((prev) => (prev === "confirm" || prev === "submitting" ? "confirm" : "idle"));
         setError(null);
@@ -100,12 +123,23 @@ export function App() {
       }
     };
     chrome.storage.onChanged.addListener(onStorage);
-    const recorder = recorderRef.current;
-    return () => {
-      chrome.storage.onChanged.removeListener(onStorage);
-      recorder.release();
-    };
+    return () => chrome.storage.onChanged.removeListener(onStorage);
   }, []);
+
+  const account = settings?.deviceToken ? `${settings.apiUrl} ${settings.deviceToken}` : null;
+  useEffect(() => {
+    setProjects([]);
+    if (!account || !settings) return;
+    let current = true;
+    void fetchProjects(settings)
+      .then((list) => current && setProjects(list))
+      .catch(() => undefined);
+    return () => {
+      current = false;
+    };
+    // Only who is connected, and where, changes the list.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [account]);
 
   useEffect(() => {
     void assignedCaptureShortcut().then(setShortcutKey);
@@ -127,6 +161,21 @@ export function App() {
   useEffect(() => {
     if (pending) void keepPending(pending);
   }, [pending]);
+
+  // Screenshots set to blur or text only with a capture on screen: its image
+  // follows. onSubmit makes sure of it before sending.
+  const mode = settings?.captureMode;
+  useEffect(() => {
+    if (!pending || !mode) return;
+    void complyWithMode(pending, mode, blurImage).then((next) => {
+      if (next === pending) return;
+      setPending((prev) =>
+        prev?.draft === pending.draft ? { ...prev, key: next.key, draft: next.draft } : prev,
+      );
+    });
+    // Only the image and the setting matter here, not the note being typed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft, mode]);
 
   // A notice about the shortcut is about the current screen; it goes with it.
   useEffect(() => setShortcutNotice(null), [state]);
@@ -155,7 +204,7 @@ export function App() {
     trackEvent(settings, "instant_capture_started", { via: request ? "shortcut" : "button" });
     try {
       const captured = await captureActiveTab(settings.captureMode, request?.tabId);
-      setPending(newPending(captured));
+      setPending(newPending({ ...captured, captureMode: settings.captureMode }));
       setState("confirm");
     } catch (err) {
       setError((err as Error).message);
@@ -178,42 +227,13 @@ export function App() {
     if (top) edit((p) => suggestProject(p, top.id));
   }
 
-  async function onTalkStart() {
-    setError(null);
-    try {
-      await recorderRef.current.start();
-      setListening(true);
-    } catch {
-      setError("Microphone unavailable or permission denied — type instead.");
-    }
-  }
-
-  async function onTalkStop() {
-    if (!listening || !settings) return;
-    setListening(false);
-    const clip = await recorderRef.current.stop();
-    if (!clip) return;
-    setTranscribing(true);
-    try {
-      const { transcript } = await transcribeAudio(settings, clip);
-      if (onScreen.current !== draft) return;
-      // Transcript is editable text — append to whatever was already typed.
-      // Read the current text, not the one from when the clip was sent: what
-      // the user typed while it was being transcribed must stay.
-      const join = (typed: string) => [typed.trim(), transcript].filter(Boolean).join(" ");
-      // The transcript is kept with the capture: only its length and the edit
-      // distance to the submitted text leave the panel (intent-input.ts).
-      edit((p) => ({ intent: join(p.intent), transcripts: [...p.transcripts, transcript] }));
-      void refreshSuggestion(join(intent), draft);
-    } catch (err) {
-      setError(
-        err instanceof TranscriptionUnavailable
-          ? err.message
-          : (err as Error).message,
-      );
-    } finally {
-      setTranscribing(false);
-    }
+  function onTranscript(transcript: string) {
+    // Transcript is editable text: it goes after whatever is typed by now. It is
+    // kept with the capture; only its length and the edit distance to the
+    // submitted text leave the panel (intent-input.ts).
+    const join = (typed: string) => [typed.trim(), transcript].filter(Boolean).join(" ");
+    edit((p) => ({ intent: join(p.intent), transcripts: [...p.transcripts, transcript] }));
+    void refreshSuggestion(join(intent), draft);
   }
 
   function discardPending() {
@@ -222,11 +242,17 @@ export function App() {
     void clearPending();
   }
 
+  /** Leave nothing for whoever comes next: captures and moments not saved. */
+  function forgetUnsaved() {
+    discardPending();
+    setUnsaved([]);
+  }
+
   async function onSubmit() {
     if (!pending || !settings) return;
     setState("submitting");
     setError(null);
-    const sending = readyToSend(pending);
+    const sending = readyToSend(await complyWithMode(pending, settings.captureMode, blurImage));
     setPending(sending);
     try {
       // Kept before it is sent: if the panel closes now, the retry carries the
@@ -255,8 +281,6 @@ export function App() {
   }
 
   function onCancel() {
-    recorderRef.current.release();
-    setListening(false);
     discardPending();
     setState("idle");
   }
@@ -264,21 +288,16 @@ export function App() {
   async function onSettingsChange(next: ExtensionSettings) {
     setSettings(next);
     await saveSettings(next);
-    if (next.deviceToken) {
-      setSessionNotice(null);
-      void fetchProjects(next).then(setProjects).catch(() => setProjects([]));
-    }
+    if (next.deviceToken) setSessionNotice(null);
   }
 
   async function onDisconnect() {
     if (!settings) return;
     await disconnect(settings);
     setSettings({ ...settings, deviceToken: "", accountEmail: "" });
-    setProjects([]);
     setSessionNotice(null);
-    // Signing out on purpose is not a lost session: leave nothing for whoever
-    // connects next.
-    discardPending();
+    // Signing out on purpose is not a lost session.
+    forgetUnsaved();
     setState("idle");
   }
 
@@ -341,13 +360,14 @@ export function App() {
           >
             ● Start live session
           </button>
-          {success && <div className="success">{success}</div>}
+          {success && <div className="success" role="status">{success}</div>}
         </>
       )}
 
       {state === "live" && settings && (
         <LivePanel
           settings={settings}
+          onUnsaved={(moment) => setUnsaved((prev) => [...prev, moment])}
           onExit={(message) => {
             setSuccess(message);
             setState("idle");
@@ -355,10 +375,23 @@ export function App() {
         />
       )}
 
-      {state === "capturing" && <div>Capturing the visible tab…</div>}
+      {settings && (state === "idle" || state === "live") && (
+        <UnsavedMoments
+          moments={unsaved}
+          settings={settings}
+          onDone={(key, saved) => {
+            setUnsaved((prev) => prev.filter((m) => m.key !== key));
+            setSuccess(saved);
+          }}
+        />
+      )}
 
-      {(state === "confirm" || state === "submitting") && draft && (
-        <>
+      {state === "live" && success && <div className="success" role="status">{success}</div>}
+
+      {state === "capturing" && <div role="status">Capturing the visible tab…</div>}
+
+      {(state === "confirm" || state === "submitting") && draft && settings && (
+        <div className="card">
           {draft.screenshotDataUrl ? (
             <img className="thumb" src={draft.screenshotDataUrl} alt="Captured tab" />
           ) : (
@@ -371,21 +404,13 @@ export function App() {
           </div>
 
           <label htmlFor="intent">Why does this matter? (speak or type)</label>
-          <div className="row">
-            <button
-              className={listening ? "talking" : ""}
-              onMouseDown={() => void onTalkStart()}
-              onMouseUp={() => void onTalkStop()}
-              onMouseLeave={() => listening && void onTalkStop()}
-              onTouchStart={() => void onTalkStart()}
-              onTouchEnd={() => void onTalkStop()}
-              disabled={state === "submitting" || transcribing}
-              title="Hold to talk"
-            >
-              {listening ? "● Listening… release to stop" : "🎤 Hold to talk"}
-            </button>
-            {transcribing && <span className="meta">Transcribing…</span>}
-          </div>
+          <DictateNote
+            settings={settings}
+            disabled={state === "submitting"}
+            onPhase={setTalkPhase}
+            onTranscript={onTranscript}
+            onProblem={setError}
+          />
           <div className="disclosure">
             Voice is transcribed by a cloud service (OpenAI Whisper). Audio is
             not stored. Typing works just as well.
@@ -428,7 +453,7 @@ export function App() {
               className="primary"
               onClick={() => void onSubmit()}
               // Saving now would store the note without what was just dictated.
-              disabled={state === "submitting" || transcribing}
+              disabled={state === "submitting" || talkPhase !== "idle"}
             >
               {state === "submitting" ? "Saving…" : "Save moment"}
             </button>
@@ -436,11 +461,11 @@ export function App() {
               Cancel
             </button>
           </div>
-        </>
+        </div>
       )}
 
-      {shortcutNotice && <div className="disclosure">{shortcutNotice}</div>}
-      {error && <div className="error">{error}</div>}
+      {shortcutNotice && <div className="disclosure arrives" role="status">{shortcutNotice}</div>}
+      {error && <div className="error" role="alert">{error}</div>}
 
       {settings && (
         <details className="settings">
@@ -488,7 +513,7 @@ export function App() {
             <button
               onClick={() => {
                 trackEvent(settings, "consent_reset");
-                discardPending();
+                forgetUnsaved();
                 setState("idle");
                 void resetConsent().then(() => setConsented(false));
               }}

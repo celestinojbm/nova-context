@@ -79,6 +79,52 @@ describe.skipIf(!databaseUrl)("retrying a capture", () => {
     expect(await count(marker)).toEqual({ moments: 1, tasks: 1 });
   });
 
+  /** An app whose first query matching `broken` fails, as if the server had
+   * died there. */
+  async function appFailingOnce(broken: RegExp) {
+    let failed = false;
+    const guard = <T extends pg.Pool | pg.PoolClient>(target: T): T =>
+      new Proxy(target, {
+        get(obj, prop) {
+          const value = Reflect.get(obj, prop, obj);
+          if (prop === "query") {
+            return (sql: unknown, params?: unknown[]) => {
+              if (!failed && typeof sql === "string" && broken.test(sql)) {
+                failed = true;
+                return Promise.reject(new Error("the server died here"));
+              }
+              return (obj as pg.Pool).query(sql as string, params);
+            };
+          }
+          if (prop === "connect") return async () => guard(await (obj as pg.Pool).connect());
+          return typeof value === "function" ? value.bind(obj) : value;
+        },
+      });
+    const flaky = await buildApp({ ocr: null, pool: guard(pool), env: loadEnv({ DATABASE_URL: databaseUrl }) });
+    await flaky.ready();
+    const { inject: as } = await loginAsDevUser(flaky, databaseUrl!);
+    return { flaky, as };
+  }
+
+  it.each([["the task", /INSERT INTO tasks/], ["the audit", /'capture', 'moment'/]])(
+    "a capture cut short before %s is stored whole by the retry",
+    async (_what, broken) => {
+      const { flaky, as } = await appFailingOnce(broken);
+      try {
+        const key = randomUUID();
+        const marker = randomUUID();
+        expect((await send(as, key, marker)).statusCode).toBe(500);
+        expect(await count(marker)).toEqual({ moments: 0, tasks: 0 });
+        const again = await send(as, key, marker);
+        expect(again.statusCode).toBe(201);
+        expect(again.json().task).toBeTruthy();
+        expect(await count(marker)).toEqual({ moments: 1, tasks: 1 });
+      } finally {
+        await flaky.close();
+      }
+    },
+  );
+
   it("does not let another account reach a capture through its key", async () => {
     const key = randomUUID();
     const mine = await send(inject, key, randomUUID());
