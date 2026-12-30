@@ -37,7 +37,8 @@ export function HeroDemo({ copy }: { copy: DemoCopy }) {
           onStop={() => setPhase("idle")}
         />
       </div>
-      <div className="mt-4 max-w-full overflow-x-auto">
+      {/* Once the trail has opened it keeps its room: folding it must not move the form below. */}
+      <div className={`mt-4 max-w-full overflow-x-auto ${phase === "idle" ? "" : "min-h-[136px]"}`}>
         {phase === "idle" ? (
           <p className="text-sm text-[#8F8F8F]">{copy.idle}</p>
         ) : (
