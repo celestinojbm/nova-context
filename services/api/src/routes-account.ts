@@ -69,6 +69,12 @@ export function registerAccountRoutes(app: FastifyInstance, deps: AccountRouteDe
       retrievals,
       opens,
       intentInputs,
+      namespaces,
+      memoryItems,
+      memoryConflicts,
+      namespaceTokens,
+      entities,
+      feedback,
     ] = await Promise.all([
         db.query(
           `SELECT id, email, display_name, created_at FROM users WHERE id = $1`,
@@ -138,6 +144,48 @@ export function registerAccountRoutes(app: FastifyInstance, deps: AccountRouteDe
         db.query(
           `SELECT moment_id, voice_clips, asr_chars, final_chars, edit_distance, created_at
            FROM moment_intent_inputs WHERE user_id = $1 ORDER BY created_at ASC`,
+          [userId],
+        ),
+        // M20: what Nova remembers, where each memory came from and who may
+        // read it.
+        db.query(
+          `SELECT slug, kind, project_id, archived_at, created_at
+           FROM memory_namespaces WHERE user_id = $1 ORDER BY created_at ASC`,
+          [userId],
+        ),
+        db.query(
+          `SELECT mi.id, n.slug AS namespace, mi.moment_id, mi.layer, mi.content, mi.status,
+                  mi.author, mi.extractor, mi.local_only, mi.metadata, mi.valid_from, mi.created_at,
+                  COALESCE((SELECT json_agg(s.moment_id ORDER BY s.moment_id)
+                            FROM memory_item_sources s WHERE s.memory_item_id = mi.id), '[]') AS sources
+           FROM memory_items mi LEFT JOIN memory_namespaces n ON n.id = mi.namespace_id
+           WHERE mi.user_id = $1 ORDER BY mi.created_at ASC, mi.id`,
+          [userId],
+        ),
+        db.query(
+          `SELECT older_id, newer_id, detected_by, resolution, created_at
+           FROM memory_conflicts WHERE user_id = $1 ORDER BY created_at ASC`,
+          [userId],
+        ),
+        // Metadata only, like integrations: never the token nor its hash.
+        db.query(
+          `SELECT t.label, t.token_prefix, t.expires_at, t.revoked_at, t.last_used_at, t.created_at,
+                  COALESCE((SELECT json_agg(json_build_object('namespace', n.slug, 'scopes', g.scopes))
+                            FROM namespace_token_grants g JOIN memory_namespaces n ON n.id = g.namespace_id
+                            WHERE g.token_id = t.id), '[]') AS grants
+           FROM namespace_tokens t WHERE t.user_id = $1 ORDER BY t.created_at ASC`,
+          [userId],
+        ),
+        db.query(
+          `SELECT e.kind, e.name,
+                  COALESCE((SELECT json_agg(em.moment_id ORDER BY em.moment_id)
+                            FROM entity_mentions em WHERE em.entity_id = e.id), '[]') AS moment_ids
+           FROM entities e WHERE e.user_id = $1 ORDER BY e.kind, e.name`,
+          [userId],
+        ),
+        db.query(
+          `SELECT category, message, status, created_at
+           FROM alpha_feedback WHERE user_id = $1 ORDER BY created_at ASC`,
           [userId],
         ),
       ]);
@@ -211,6 +259,12 @@ export function registerAccountRoutes(app: FastifyInstance, deps: AccountRouteDe
       moment_retrievals: retrievals.rows,
       moment_opens: opens.rows,
       moment_intent_inputs: intentInputs.rows,
+      memory_namespaces: namespaces.rows,
+      memory_items: memoryItems.rows,
+      memory_conflicts: memoryConflicts.rows,
+      namespace_tokens: namespaceTokens.rows,
+      entities: entities.rows,
+      feedback: feedback.rows,
     };
   });
 

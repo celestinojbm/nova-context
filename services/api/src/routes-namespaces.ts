@@ -51,6 +51,20 @@ function userOnly(req: FastifyRequest, reply: FastifyReply): string | null {
   return c.userId;
 }
 
+/**
+ * Issuing or rotating a namespace token needs a web session: the paired
+ * extension must not breed a credential that outlives its own (docs/AUTH.md,
+ * same rule as pairing codes).
+ */
+function webOnly(req: FastifyRequest, reply: FastifyReply): string | null {
+  const userId = userOnly(req, reply);
+  if (userId && req.auth?.kind !== "web") {
+    void reply.code(403).send({ error: "web_session_required" });
+    return null;
+  }
+  return userId;
+}
+
 export function validSlug(slug: string): boolean {
   return SLUG_RE.test(slug) && !slug.split("/").some((s) => RESERVED_SEGMENTS.has(s));
 }
@@ -60,7 +74,7 @@ export function contentHash(text: string): string {
 }
 
 /** Idempotent: 'default' + one 'project' namespace per live project; assigns orphan facts. */
-export async function ensureNamespaces(db: pg.Pool, userId: string): Promise<void> {
+export async function ensureNamespaces(db: pg.Pool | pg.PoolClient, userId: string): Promise<void> {
   await db.query(
     `INSERT INTO memory_namespaces (user_id, slug, kind) VALUES ($1, 'default', 'default')
      ON CONFLICT DO NOTHING`,
@@ -568,7 +582,7 @@ export function registerNamespaceRoutes(
   }
 
   app.post("/v1/namespace-tokens", async (req, reply) => {
-    const userId = userOnly(req, reply);
+    const userId = webOnly(req, reply);
     if (!userId) return reply;
     const body = tokenBody.safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: "invalid_body" });
@@ -619,7 +633,7 @@ export function registerNamespaceRoutes(
 
   // Rotation = issue a new token with the same grants/limits + revoke the old one.
   app.post<{ Params: { id: string } }>("/v1/namespace-tokens/:id/rotate", async (req, reply) => {
-    const userId = userOnly(req, reply);
+    const userId = webOnly(req, reply);
     if (!userId) return reply;
     if (!z.string().uuid().safeParse(req.params.id).success) return reply.code(404).send({ error: "not_found" });
     // One transaction with the old row locked: two concurrent rotations can

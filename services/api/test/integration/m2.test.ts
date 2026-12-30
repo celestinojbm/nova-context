@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { Queue } from "bullmq";
 import type { FastifyInstance } from "fastify";
 import pg from "pg";
@@ -98,6 +99,25 @@ describe.skipIf(!databaseUrl)("M2: capture queue, search, actions, projects", ()
 
       const job = await queue.getJob(body.enrichment.job_id);
       expect(job?.data).toEqual({ momentId: body.id, userId });
+      await queue.obliterate({ force: true });
+      await queue.close();
+    });
+
+    it("a retry puts a stored capture back in the queue if it never got there, and only once", async () => {
+      const queue = new Queue(QUEUE, { connection: { url: redisUrl! } });
+      await queue.obliterate({ force: true });
+      const headers = { "idempotency-key": randomUUID() };
+      const send = () =>
+        inject({ method: "POST", url: "/v1/context/moments", headers, payload: captureBody() });
+      const first = await send();
+      await send();
+      expect(await queue.getWaitingCount()).toBe(1); // still queued: no second job
+
+      await queue.obliterate({ force: true }); // as if the server died before queueing it
+      expect((await send()).json().id).toBe(first.json().id);
+      expect((await queue.getWaiting()).map((job) => job.data)).toEqual([
+        { momentId: first.json().id, userId },
+      ]);
       await queue.obliterate({ force: true });
       await queue.close();
     });

@@ -37,6 +37,20 @@ interface MediaRow {
   thumb_key: string | null;
 }
 
+/** An image already in the object store, waiting for its row. */
+interface StoredImage {
+  id: string;
+  kind: string;
+  storageKey: string;
+  thumbKey: string | null;
+  contentType: string;
+  bytes: number;
+  thumbBytes: number | null;
+  width: number | null;
+  height: number | null;
+  redactionState: string;
+}
+
 function toRef(row: MediaRow): MomentMediaRef {
   return {
     id: row.id,
@@ -66,7 +80,11 @@ export class MediaService {
     return this.keys[0]!;
   }
 
-  /** Encrypt + store images for a just-created moment; returns refs.
+  /**
+   * Encrypt + store the images of a moment about to be created. The blobs go
+   * first and without a transaction, so a slow store holds no connection; the
+   * caller then writes the rows with `insertRows` in the transaction that
+   * creates the moment, or calls `discard` if that one does not happen.
    *
    * M15 (Hermes P1) defence-in-depth: a blob is persisted ONLY when its
    * visual-redaction state is provably safe. On any unsafe state ('failed',
@@ -75,17 +93,17 @@ export class MediaService {
    * already strips images for 'blocked_strict'/'storage_disabled'/
    * 'media_unavailable' and forces strict in production; this guard makes it
    * structurally impossible to write an unsafe blob even if that regresses. */
-  async storeMomentImages(
+  async putImages(
     userId: string,
     momentId: string,
     images: IncomingImage[],
     redactionState: string,
-  ): Promise<MomentMediaRef[]> {
+  ): Promise<StoredImage[]> {
     if (!isSafeMediaRedactionState(redactionState)) {
       // Unsafe redaction state ⇒ never store readable pixels.
       return [];
     }
-    const refs: MomentMediaRef[] = [];
+    const stored: StoredImage[] = [];
     for (const image of images) {
       const { mime, buffer } = parseDataUrl(image.dataUrl);
       const mediaId = randomUUID();
@@ -108,10 +126,74 @@ export class MediaService {
         thumb = null;
       }
 
-      await this.store.put(storageKey, encryptBytes(this.writeKey, buffer));
-      if (thumb) await this.store.put(thumbKey, encryptBytes(this.writeKey, thumb));
+      const entry: StoredImage = {
+        id: mediaId,
+        kind: image.kind,
+        storageKey,
+        thumbKey: thumb ? thumbKey : null,
+        contentType: mime,
+        bytes: buffer.length,
+        thumbBytes: thumb ? thumb.length : null,
+        width,
+        height,
+        redactionState,
+      };
+      stored.push(entry);
+      try {
+        await this.store.put(storageKey, encryptBytes(this.writeKey, buffer));
+        if (thumb) await this.store.put(thumbKey, encryptBytes(this.writeKey, thumb));
+      } catch (err) {
+        await this.discard(userId, stored);
+        throw err;
+      }
+    }
+    return stored;
+  }
 
-      const { rows } = await this.db.query<MediaRow>(
+  /** Both halves for a moment that already exists. */
+  async storeMomentImages(
+    userId: string,
+    momentId: string,
+    images: IncomingImage[],
+    redactionState: string,
+  ): Promise<MomentMediaRef[]> {
+    const stored = await this.putImages(userId, momentId, images, redactionState);
+    try {
+      return await this.insertRows(this.db, userId, momentId, stored);
+    } catch (err) {
+      await this.discard(userId, stored);
+      throw err;
+    }
+  }
+
+  /** Blobs whose rows were not written after all. A lost connection can hide a
+   * commit that did happen, so the ones a row points at stay. Never throws: a
+   * blob left behind is encrypted and `media:cleanup` finds it. */
+  async discard(userId: string, images: StoredImage[]): Promise<void> {
+    try {
+      const { rows } = await this.db.query<{ id: string }>(
+        "SELECT id FROM moment_media WHERE id = ANY($1::uuid[])",
+        [images.map((i) => i.id)],
+      );
+      const kept = new Set(rows.map((r) => r.id));
+      const keys = images
+        .filter((i) => !kept.has(i.id))
+        .flatMap((i) => (i.thumbKey ? [i.storageKey, i.thumbKey] : [i.storageKey]));
+      await this.deleteBlobs(this.db, userId, keys);
+    } catch {
+      // left for media:cleanup
+    }
+  }
+
+  async insertRows(
+    client: pg.Pool | pg.PoolClient,
+    userId: string,
+    momentId: string,
+    images: StoredImage[],
+  ): Promise<MomentMediaRef[]> {
+    const refs: MomentMediaRef[] = [];
+    for (const image of images) {
+      const { rows } = await client.query<MediaRow>(
         `INSERT INTO moment_media
            (id, moment_id, user_id, kind, storage_key, thumb_key, content_type, bytes,
             thumb_bytes, width, height, encrypted, redaction_state)
@@ -119,27 +201,20 @@ export class MediaService {
          RETURNING id, moment_id, kind, content_type, bytes, width, height,
                    redaction_state, storage_key, thumb_key`,
         [
-          mediaId,
+          image.id,
           momentId,
           userId,
           image.kind,
-          storageKey,
-          thumb ? thumbKey : null,
-          mime,
-          buffer.length,
-          thumb ? thumb.length : null,
-          width,
-          height,
-          redactionState,
+          image.storageKey,
+          image.thumbKey,
+          image.contentType,
+          image.bytes,
+          image.thumbBytes,
+          image.width,
+          image.height,
+          image.redactionState,
         ],
-      ).catch(async (err: unknown) => {
-        // FK violation: the moment was deleted while the blobs were being
-        // written, so no row will ever point at them.
-        if ((err as { code?: string }).code === "23503") {
-          await this.deleteBlobs(this.db, userId, thumb ? [storageKey, thumbKey] : [storageKey]);
-        }
-        throw err;
-      });
+      );
       refs.push(toRef(rows[0]!));
     }
     return refs;
