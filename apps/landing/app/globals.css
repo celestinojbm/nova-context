@@ -88,6 +88,92 @@ body {
   padding-bottom: 4.5rem;
 }
 
+/* On a phone the caption takes up to four lines: they go below the drawing, not over it. */
+@media (max-width: 560px) {
+  .iso-plate {
+    padding-bottom: 8rem;
+  }
+}
+
+/* The header stays on screen, so a section stops below it and its title can be read. */
+html {
+  scroll-padding-top: 11rem;
+}
+
+@media (min-width: 640px) {
+  html {
+    scroll-padding-top: 8.5rem;
+  }
+}
+
+@media (min-width: 1024px) {
+  html {
+    scroll-padding-top: 6.5rem;
+  }
+}
+
+.section-mark {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100px;
+  height: 2px;
+  border-radius: 1px;
+  background: #ededed;
+  opacity: 0;
+  transform-origin: 0 0;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html {
+    scroll-behavior: smooth;
+  }
+
+  .section-mark {
+    transition:
+      transform 320ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 160ms ease-out;
+  }
+
+  .appear {
+    animation: appear 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  /* The title is still from the first frame; the symbol and its words settle around it. */
+  .hero-star {
+    animation: settle-star 900ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .hero-tag {
+    animation: appear 420ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    animation-delay: calc(240ms + 70ms * var(--at, 0));
+  }
+
+  /* Español / English: one page gives way to the other. */
+  @view-transition {
+    navigation: auto;
+  }
+
+  ::view-transition-group(*) {
+    animation-duration: 180ms;
+  }
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+@keyframes settle-star {
+  from {
+    opacity: 0.35;
+    transform: translate(-50%, -50%) scale(0.94);
+  }
+}
+
 .hero {
   position: relative;
   display: flex;
@@ -234,4 +320,10 @@ h1.hero-title {
   .iso-dots circle[data-pulse] {
     animation: none;
   }
+}
+
+/* The composer clears its own outline. Put a visible ring back. */
+.hero-demo :focus-visible {
+  outline: 2px solid #ededed;
+  outline-offset: 2px;
 }

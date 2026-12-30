@@ -18,6 +18,14 @@ export type ContactStatus = "idle" | "invalid" | "unconfigured" | "error" | "ok"
 export interface ContactState {
   status: ContactStatus;
   message: string;
+  /** Solo para el formulario: lo que se tecleó, para no hacerlo escribir otra vez. */
+  email?: string;
+}
+
+/** React vacía el formulario tras cada envío. Si no se guardó, el correo vuelve a su sitio. */
+export function keepTyped(result: ContactState, formData: FormData): ContactState {
+  if (result.status === "ok") return result;
+  return { ...result, email: String(formData.get("email") ?? "").slice(0, MAX_EMAIL_LENGTH) };
 }
 
 export interface SubmitOptions {

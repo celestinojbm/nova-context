@@ -1,20 +1,14 @@
+import type { CaptureFigureCopy } from "@/content/types";
 import { Plate } from "../../iso/marks";
+import { plate } from "../plate";
 import { CaptureDrawing } from "./drawing";
-import { CAPTION, CAPTURE_KEYS, HEIGHT, REST_VISUAL, WIDTH } from "./geometry";
-import { REST_READOUT } from "./model";
+import { HEIGHT, REST_VISUAL, WIDTH } from "./geometry";
 
-export function CapturePoster() {
+export function CapturePoster({ copy }: { copy: CaptureFigureCopy }) {
   return (
     <div className="iso">
-      <Plate
-        fig="Fig 1"
-        title="Banco de captura"
-        hint="Mantén para hablar · pulsa el perno"
-        readout={REST_READOUT}
-        keys={CAPTURE_KEYS}
-        caption={CAPTION}
-      >
-        <svg className="iso-svg" viewBox={`0 0 ${WIDTH} ${HEIGHT}`} role="img" aria-label="Banco de captura en reposo" focusable="false">
+      <Plate {...plate(copy, "Fig 1")}>
+        <svg className="iso-svg" viewBox={`0 0 ${WIDTH} ${HEIGHT}`} role="img" aria-label={copy.atRest} focusable="false">
           <CaptureDrawing visual={REST_VISUAL} />
         </svg>
       </Plate>
