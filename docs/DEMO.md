@@ -21,6 +21,8 @@ scripts/demo-down.sh
 
 Requisitos: Docker, Node ≥ 22, pnpm, python3, openssl, Chrome/Chromium.
 
+**Ancho de ventana.** La pestaña capturada, **sin contar el panel lateral**, debe medir al menos 1280×600 px reales. Con menos, el momento se guarda sin imagen (la web dice *Screenshot blocked by strict redaction*), la extensión no avisa y el paso 3 no se puede enseñar. Con el panel abierto, una ventana de 1366 px de ancho no llega: usar una pantalla de 1920 px (o HiDPI) con la ventana maximizada.
+
 ## Guion (6 pasos, ver `docs/ROADMAP.md`)
 
 1. Problema en una frase.
@@ -41,8 +43,12 @@ DATABASE_URL=… REDIS_URL=… pnpm --filter @nova/api exec vitest run test/inte
 
 No cubre: Docker y el propio `demo-up.sh`, el navegador (extensión y web) ni Tesseract (el OCR es falso en esta prueba; el real lo cubre `ocr-e2e.test.ts`).
 
+## Ensayo manual
+
+31-dic-2026, VM Linux: `demo-up.sh` con Docker, Chromium con la extensión cargada y emparejada, y Tesseract real. Pasos 2 a 5 correctos y auditoría visible; exportar/borrar desde la web no se ensayó.
+
 ## Por verificar
 
-- Ensayo completo en una máquina limpia (el script no se ha ejecutado de punta a punta con Docker en CI).
+- Ensayo cronometrado en la máquina en la que se va a presentar (el script tampoco corre con Docker en CI).
 - Sin `NOVA_OCR_LANG_PATH`, Tesseract descarga los datos de idioma una vez desde su CDN público (gratis); para una demo sin red, vendorizarlos.
 - Las reglas en español son deliberadamente simples: fuera de las frases del guion, probarlas antes de improvisar.

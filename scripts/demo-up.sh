@@ -102,6 +102,8 @@ Extensión: chrome://extensions → Cargar descomprimida →
 
 Guion (docs/ROADMAP.md, 3–5 min):
  1. Problema: una captura pierde significado, intención y proyecto.
+    (Antes de empezar: ventana maximizada. La pestaña, sin el panel lateral,
+    necesita 1280x600 px o más; si no, la captura se guarda sin imagen.)
  2. En la página de demo: abrir el panel de la extensión, capturar y ESCRIBIR
     la instrucción (sin voz): "Añade como tarea del proyecto Atlas: revisar el
     presupuesto de marketing antes del jueves". Pulsar Tab, comprobar que el
