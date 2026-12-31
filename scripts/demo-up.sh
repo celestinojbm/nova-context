@@ -44,6 +44,8 @@ export NOVA_REDACTION=on NOVA_IMAGE_REDACTION=on NOVA_SCREENSHOT_STORAGE=on
 # Sin coste ni nube: sin claves, sin Live Q&A, sin enriquecimiento LLM, sin Notion.
 unset OPENAI_API_KEY ANTHROPIC_API_KEY NOTION_CLIENT_ID NOTION_CLIENT_SECRET
 export NOVA_LIVE_QA=off NOVA_CLOUD_ENRICHMENT=off NOVA_ANALYTICS=local
+# Instrucciones en español ("añade como tarea del proyecto Atlas"), sin nube.
+export NOVA_INTENT_ES=on
 mkdir -p "$NOVA_MEDIA_FS_ROOT"
 # Un .env local con claves podría reactivar la nube: avisar y parar.
 for f in services/api/.env services/worker/.env; do
@@ -100,13 +102,18 @@ Extensión: chrome://extensions → Cargar descomprimida →
 
 Guion (docs/ROADMAP.md, 3–5 min):
  1. Problema: una captura pierde significado, intención y proyecto.
+    (Antes de empezar: ventana maximizada. La pestaña, sin el panel lateral,
+    necesita 1280x600 px o más; si no, la captura se guarda sin imagen.)
  2. En la página de demo: abrir el panel de la extensión, capturar y ESCRIBIR
     la instrucción (sin voz): "Añade como tarea del proyecto Atlas: revisar el
-    presupuesto de marketing antes del jueves".
+    presupuesto de marketing antes del jueves". Pulsar Tab, comprobar que el
+    proyecto sugerido es Atlas y guardar.
  3. Web → línea de tiempo: abrir el momento; zonas sensibles tapadas y estado
     de redacción.
  4. Buscar "presupuesto" → aparece; buscar "4242" o "ana.demo" → NO aparece.
- 5. Aprobaciones → aprobar la acción → verla en Tareas.
+ 5. Tareas: la tarea ya está (automática). Segunda captura: "Compara el
+    presupuesto de marketing del proyecto Atlas con el trimestre anterior" →
+    Aprobaciones → aprobar → verla en Tareas.
  6. Auditoría y Ajustes → exportar/borrar.
 Logs: $LOGS     Parar: scripts/demo-down.sh
 =================================================================

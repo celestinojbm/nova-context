@@ -1,5 +1,6 @@
 import type { ParsedIntent } from "@nova/schema";
 import type { IntentParseInput, IntentProvider } from "../types.js";
+import { readSpanish } from "./heuristic-es.js";
 
 /**
  * Deterministic rule-based intent parser. This is the terminal fallback in
@@ -9,6 +10,9 @@ import type { IntentParseInput, IntentProvider } from "../types.js";
 
 const TASK_PATTERNS =
   /\b(create (a )?task|add (a )?task|make (a )?task|to[- ]?do|todo|checklist|draft (a )?task)\b/i;
+// With Spanish on, a bare "todo" means "all" ("guarda todo esto"), not a to-do.
+const TASK_PATTERNS_BILINGUAL =
+  /\b(create (a )?task|add (a )?task|make (a )?task|to[- ]do|checklist|draft (a )?task)\b/i;
 const FOLLOW_UP_PATTERNS =
   /\b(remind me|follow[- ]?up|check back|circle back|reminder|later this week|next week|tomorrow)\b/i;
 const RESEARCH_PATTERNS =
@@ -64,24 +68,36 @@ function summarize(text: string): string {
   return truncate(firstSentence);
 }
 
+export interface HeuristicOptions {
+  /** Also recognize Spanish instructions. Off keeps the English-only rules. */
+  spanish?: boolean;
+}
+
 export class HeuristicIntentParser implements IntentProvider {
   readonly name = "heuristic";
+  private readonly spanish: boolean;
+
+  constructor(options: HeuristicOptions = {}) {
+    this.spanish = options.spanish ?? false;
+  }
 
   parseIntent(input: IntentParseInput): Promise<ParsedIntent> {
     const text = input.text.trim();
+    const es = this.spanish ? readSpanish(text) : null;
+    const taskPatterns = this.spanish ? TASK_PATTERNS_BILINGUAL : TASK_PATTERNS;
 
     let actionType: ParsedIntent["action_type"] = "unknown";
     let confidence = 0.3;
-    if (TASK_PATTERNS.test(text)) {
+    if (taskPatterns.test(text) || es?.task) {
       actionType = "create_task";
       confidence = 0.8;
-    } else if (FOLLOW_UP_PATTERNS.test(text)) {
+    } else if (FOLLOW_UP_PATTERNS.test(text) || es?.followUp) {
       actionType = "remind_follow_up";
       confidence = 0.7;
-    } else if (RESEARCH_PATTERNS.test(text)) {
+    } else if (RESEARCH_PATTERNS.test(text) || es?.research) {
       actionType = "research";
       confidence = 0.6;
-    } else if (SAVE_PATTERNS.test(text)) {
+    } else if (SAVE_PATTERNS.test(text) || es?.save) {
       actionType = "save_reference";
       confidence = 0.6;
     } else if (text.length > 0) {
@@ -91,15 +107,13 @@ export class HeuristicIntentParser implements IntentProvider {
       confidence = 0.4;
     }
 
-    const priority: ParsedIntent["priority_guess"] = HIGH_PRIORITY.test(text)
-      ? "high"
-      : LOW_PRIORITY.test(text)
-        ? "low"
-        : "normal";
+    const priority: ParsedIntent["priority_guess"] =
+      es?.priority ??
+      (HIGH_PRIORITY.test(text) ? "high" : LOW_PRIORITY.test(text) ? "low" : "normal");
 
     return Promise.resolve({
       action_type: actionType,
-      project_hint: extractProjectHint(text),
+      project_hint: es?.projectHint ?? extractProjectHint(text),
       summary: summarize(text),
       priority_guess: priority,
       confidence,

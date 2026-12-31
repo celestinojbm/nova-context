@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// M19 demo seed — SINTÉTICO. Crea (o reutiliza) una cuenta local de demo y
-// añade unos pocos Context Moments de texto para que la línea de tiempo no
-// esté vacía. Solo habla con la API LOCAL; no usa servicios en la nube.
+// M19 demo seed — SINTÉTICO. Crea (o reutiliza) una cuenta local de demo, el
+// proyecto "Atlas" y unos pocos Context Moments de texto para que la línea de
+// tiempo no esté vacía. Solo habla con la API LOCAL; no usa servicios en la nube.
 //
 //   NOVA_DEMO_API=http://localhost:3001 node demo/seed.mjs
 const api = process.env.NOVA_DEMO_API ?? "http://localhost:3001";
@@ -36,14 +36,34 @@ if (login.status !== 200 || !login.body?.token) {
 }
 const token = login.body.token;
 
+const PROJECT = "Atlas";
+
+async function ensureProject() {
+  const created = await call("/v1/projects", {
+    method: "POST",
+    token,
+    body: { name: PROJECT, description: "Proyecto sintético de la demo M19" },
+  });
+  if (created.status === 201) return created.body.id;
+  const list = await call("/v1/projects", { token });
+  const found = list.body?.items?.find((p) => p.name === PROJECT);
+  if (!found) {
+    console.error(`seed: no se pudo crear el proyecto ${PROJECT} (HTTP ${created.status}).`);
+    process.exit(1);
+  }
+  return found.id;
+}
+
 const moments = [
   {
+    project: PROJECT,
     title: "Atlas — notas de diseño del panel",
     url: "http://localhost:8080/atlas/diseno",
     text: "Proyecto Atlas. Notas de diseño del panel: tarjetas de métricas, modo oscuro y exportación CSV.",
     intent: "guardar como referencia del proyecto Atlas",
   },
   {
+    project: PROJECT,
     title: "Atlas — feedback de usuarios piloto",
     url: "http://localhost:8080/atlas/feedback",
     text: "Proyecto Atlas. Feedback sintético: los usuarios piden filtros por fecha y atajos de teclado.",
@@ -57,10 +77,26 @@ const moments = [
   },
 ];
 
+const projectId = await ensureProject();
+
 if (!fresh) {
   const list = await call("/v1/context/moments?limit=50", { token });
-  const titles = new Set((list.body?.items ?? []).map((m) => m.source_meta?.title ?? m.title));
+  const items = list.body?.items ?? [];
+  const titles = new Set(items.map((m) => m.source_meta?.title ?? m.title));
   if (moments.every((m) => titles.has(m.title))) {
+    // Cuentas sembradas antes de que existiera el proyecto: vincular lo suyo.
+    const own = new Set(moments.filter((m) => m.project).map((m) => m.title));
+    for (const m of items.filter((m) => !m.project_id && own.has(m.source_meta?.title))) {
+      const r = await call(`/v1/context/moments/${m.id}`, {
+        method: "PATCH",
+        token,
+        body: { project_id: projectId },
+      });
+      if (r.status !== 200) {
+        console.error(`seed: no se pudo vincular "${m.source_meta.title}" (HTTP ${r.status}).`);
+        process.exit(1);
+      }
+    }
     console.log(`seed: ${email} ya tiene los momentos de demo; nada que hacer.`);
     process.exit(0);
   }
@@ -76,6 +112,7 @@ for (const m of moments) {
       payload: { dom_extract: { main_text: m.text } },
       extracted_text: `${m.title}. ${m.text}`,
       intent_text: m.intent,
+      project_id: m.project ? projectId : null,
     },
   });
   if (r.status !== 201) {
