@@ -185,7 +185,7 @@ export async function buildApp({
 
   // M2: the capture path stays fast — the API runs ONLY the local heuristic
   // intent parser synchronously; LLM refinement happens in services/worker.
-  const intentRouter = new IntentRouter([]);
+  const intentRouter = new IntentRouter([], { spanish: env.NOVA_INTENT_ES === "on" });
   const transcriptionRouter = new TranscriptionRouter(
     env.OPENAI_API_KEY
       ? [new OpenAITranscriber({ apiKey: env.OPENAI_API_KEY })]

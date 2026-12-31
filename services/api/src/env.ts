@@ -27,6 +27,9 @@ const envSchema = z.object({
   // LLM enrichment keys (ANTHROPIC_API_KEY) belong to services/worker now —
   // the API never calls an LLM on the capture path.
   OPENAI_API_KEY: z.string().min(10).optional().or(z.literal("").transform(() => undefined)),
+  // Opt-in Spanish rules for the capture-time heuristic intent parser
+  // ("añade como tarea del proyecto X"). Off keeps the English-only rules.
+  NOVA_INTENT_ES: z.enum(["on", "off"]).default("off"),
   // M2: Redis connection for the enrichment queue. Optional for the API —
   // without it, captures are stored with enrichment_status 'skipped'.
   REDIS_URL: z.string().optional().or(z.literal("").transform(() => undefined)),

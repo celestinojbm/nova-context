@@ -1,5 +1,5 @@
 import type { ParsedIntent } from "@nova/schema";
-import { HeuristicIntentParser } from "./heuristic.js";
+import { HeuristicIntentParser, type HeuristicOptions } from "./heuristic.js";
 import type { IntentParseInput, IntentProvider } from "../types.js";
 
 export interface IntentParseResult {
@@ -17,8 +17,8 @@ export interface IntentParseResult {
 export class IntentRouter {
   private readonly chain: IntentProvider[];
 
-  constructor(providers: IntentProvider[] = []) {
-    const heuristic = new HeuristicIntentParser();
+  constructor(providers: IntentProvider[] = [], options: HeuristicOptions = {}) {
+    const heuristic = new HeuristicIntentParser(options);
     this.chain = [
       ...providers.filter((p) => p.name !== heuristic.name),
       heuristic,

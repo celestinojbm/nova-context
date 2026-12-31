@@ -23,6 +23,12 @@ describe("loadEnv", () => {
     expect(() => loadEnv({ NOVA_MEMORY_ITEM_LOCK_TIMEOUT_MS: "0" })).toThrow();
   });
 
+  it("M19: Spanish intent rules are opt-in", () => {
+    expect(loadEnv({}).NOVA_INTENT_ES).toBe("off");
+    expect(loadEnv({ NOVA_INTENT_ES: "on" }).NOVA_INTENT_ES).toBe("on");
+    expect(() => loadEnv({ NOVA_INTENT_ES: "yes" })).toThrow();
+  });
+
   it("defaults signup to invite-only in production", () => {
     const env = loadEnv({ NODE_ENV: "production", NOVA_ENCRYPTION_KEY: "a".repeat(64) });
     expect(env.isProduction).toBe(true);
