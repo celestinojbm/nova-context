@@ -22,12 +22,12 @@ No es el lanzamiento ni la alpha real: según `HANDOFF.md` y `docs/ALPHA_RUN.md`
 
 | # | Tiempo | Paso | Qué se ve |
 |---|---|---|---|
-| 0 | antes | Preparar el entorno local (`pnpm db:up`, `db:migrate`, API, worker, web, extensión cargada y emparejada) con una cuenta sintética. | — |
+| 0 | antes | `scripts/demo-up.sh` (entorno local y cuenta sintética); cargar y emparejar la extensión. Ver [DEMO.md](./DEMO.md). | — |
 | 1 | 0:00–0:30 | Problema en una frase: una captura de pantalla pierde el significado, la intención y el proyecto. | Web vacía o con pocos momentos. |
 | 2 | 0:30–1:30 | En una página de ejemplo con texto sensible falso (email, tarjeta de prueba), abrir la extensión, capturar y dictar o escribir la instrucción ("añade esto como tarea del proyecto X"). | Panel lateral de la extensión. |
 | 3 | 1:30–2:15 | Abrir el momento en la web: imagen con las zonas sensibles tapadas, estado de redacción y proyecto sugerido. | Línea de tiempo + detalle. |
 | 4 | 2:15–3:00 | Buscar una palabra de la captura y encontrar el momento; buscar el dato sensible y **no** encontrarlo. | Búsqueda. |
-| 5 | 3:00–3:45 | Aprobar la acción propuesta y verla como tarea. | Aprobaciones + tareas. |
+| 5 | 3:00–3:45 | Ver la tarea creada en el paso 2; con una segunda captura de investigación, aprobar la acción propuesta y verla como tarea. | Tareas + aprobaciones. |
 | 6 | 3:45–4:30 | Cerrar con confianza: auditoría de lo ocurrido y exportar/borrar. | Auditoría, Ajustes. |
 | (opc.) | +1:00 | Live Context Mode: preguntar sobre una pestaña en directo. Requiere `NOVA_LIVE_QA` y una clave de proveedor; **por verificar**. | Panel lateral. |
 
@@ -44,10 +44,8 @@ No es el lanzamiento ni la alpha real: según `HANDOFF.md` y `docs/ALPHA_RUN.md`
 
 ### Falta o está pendiente
 
-- **M19A (integridad de la redacción visual)**: en `main` una captura reducida a 800 px puede marcarse `applied` sin haberse leído. Está arreglado en el PR [#18](https://github.com/celestinojbm/nova-context/pull/18) (en borrador, sin fusionar). **Sin #18 el paso 3 de la demo no es honesto.**
-- **Guion y datos de demo**: página de ejemplo con datos sensibles falsos, cuenta sintética y semilla de momentos. No existe; hay que crearlo.
-- **Script de arranque de la demo** (un comando que levante todo): no existe; hoy son los pasos manuales del README.
-- **Prueba de la demo de punta a punta en una máquina limpia**: **por verificar**.
+- Hecho: integridad de la redacción visual (M19A, [#18](https://github.com/celestinojbm/nova-context/pull/18)); página y datos sintéticos y `scripts/demo-up.sh` ([#22](https://github.com/celestinojbm/nova-context/pull/22), guion en [DEMO.md](./DEMO.md)); prueba automática del flujo sin nube (`services/api/test/integration/m19-demo-e2e.test.ts`).
+- **Ensayo de `demo-up.sh` en una máquina limpia** (Docker, navegador y extensión): **por verificar**.
 - **Calidad visual de la web en pantalla grande y móvil** para mostrar: **por verificar** (#19 arregló filas en móvil).
 - **Voz**: depende de un proveedor de transcripción configurado; **por verificar** si se muestra o se usa texto.
 - **Notion**: el código existe (M6, M9, M10) pero no se ha probado en vivo con un workspace real (`HANDOFF.md`, "Known weaknesses"). Fuera de la demo salvo decisión contraria.
@@ -55,7 +53,6 @@ No es el lanzamiento ni la alpha real: según `HANDOFF.md` y `docs/ALPHA_RUN.md`
 
 ## Riesgos
 
-- Mostrar la redacción antes de fusionar #18 enseñaría un estado `applied` que puede ser falso.
 - El OCR no es completo: fuentes estilizadas, texto rotado o pequeño no se detectan (limitaciones documentadas en #18). La página de demo debe usar texto legible.
 - Dependencia de servicios externos (transcripción, LLM, Notion): si fallan en directo, la demo se rompe. Preferir el camino sin nube.
 - La demo corre en local, no hay despliegue real; no se debe presentar como producto en producción.
@@ -67,14 +64,11 @@ No es el lanzamiento ni la alpha real: según `HANDOFF.md` y `docs/ALPHA_RUN.md`
 2. **Fecha** objetivo de la demo.
 3. **Alcance**: ¿solo el bucle básico, o también voz, Live Context y/o Notion?
 4. **Superficie**: extensión (recomendado, es la superficie de alpha) o `apps/browser-shell` (spike).
-5. **#18**: ¿se fusiona antes de la demo? (recomendado).
-6. **Entorno**: ¿local en tu máquina o un entorno desplegado? Desplegar implica decisiones de infraestructura y coste que siguen bloqueadas.
+5. **Entorno**: ¿local en tu máquina o un entorno desplegado? Desplegar implica decisiones de infraestructura y coste que siguen bloqueadas.
 
 ## Próximos pasos propuestos (sin empezar)
 
-1. Fusionar #18 tras revisión.
-2. Crear datos y página de demo sintéticos + script de arranque.
-3. Ensayo completo cronometrado y lista de comprobación.
+1. Ensayo completo cronometrado en una máquina limpia y lista de comprobación.
 
 ---
 
