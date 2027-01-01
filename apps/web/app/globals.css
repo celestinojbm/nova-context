@@ -2,11 +2,16 @@
   color-scheme: light dark;
   /* The red of errors and deletions. On the dark background #dc2626 is hard to read. */
   --danger: #dc2626;
+  /* Green of success and approvals. #16a34a on white is about 3.3:1. */
+  --ok: #166534;
+  --ok-fill: #166534;
   font-family: system-ui, -apple-system, sans-serif;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --danger: #f87171;
+    --ok: #4ade80;
+    --ok-fill: #166534;
   }
 }
 body {
@@ -26,6 +31,7 @@ button {
 }
 .site-header {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
   align-items: baseline;
   padding: 14px 24px;
@@ -35,6 +41,14 @@ main {
   max-width: 760px;
   margin: 0 auto;
   padding: 24px;
+  min-width: 0;
+}
+img,
+svg,
+video,
+canvas {
+  max-width: 100%;
+  height: auto;
 }
 .muted {
   opacity: 0.65;
@@ -42,8 +56,10 @@ main {
 }
 .site-nav {
   display: flex;
+  flex-wrap: wrap;
   gap: 14px;
   font-size: 14px;
+  min-width: 0;
 }
 .site-nav a {
   color: inherit;
@@ -81,12 +97,14 @@ main {
 }
 .task-row {
   display: flex;
+  flex-wrap: wrap;
   gap: 12px;
   align-items: baseline;
   padding: 12px 14px;
   border: 1px solid #8883;
   border-radius: 8px;
   margin-bottom: 10px;
+  min-width: 0;
 }
 .task-row.done .task-title {
   text-decoration: line-through;
@@ -94,14 +112,17 @@ main {
 }
 .task-title {
   font-weight: 600;
-  flex: 1;
-  min-width: 0;
+  flex: 1 1 12rem;
+  min-width: min(100%, 12rem);
   overflow-wrap: anywhere;
 }
 .task-meta {
   font-size: 12px;
   opacity: 0.7;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  max-width: 100%;
 }
 .priority-high {
   opacity: 1;
@@ -200,8 +221,8 @@ main {
   font-weight: 600;
 }
 .onboarding-step.done .onboarding-marker {
-  border-color: #16a34a;
-  color: #16a34a;
+  border-color: var(--ok);
+  color: var(--ok);
 }
 .onboarding-step.current .onboarding-marker {
   border-color: #4f46e5;
@@ -251,7 +272,7 @@ main {
   font-size: 14px;
 }
 .success {
-  color: #16a34a;
+  color: var(--ok);
 }
 .error {
   color: var(--danger);
@@ -265,9 +286,9 @@ main {
 
 .success-banner {
   padding: 12px 16px;
-  border: 1px solid #16a34a;
+  border: 1px solid var(--ok);
   border-radius: 8px;
-  color: #16a34a;
+  color: var(--ok);
 }
 
 .approval-card {
@@ -278,9 +299,14 @@ main {
 }
 .approval-head {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: 10px;
   align-items: baseline;
+}
+.approval-head strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .approval-card .row {
   display: flex;
@@ -298,8 +324,8 @@ main {
   cursor: pointer;
 }
 .approval-card button.approve {
-  background: #16a34a;
-  border-color: #16a34a;
+  background: var(--ok-fill);
+  border-color: var(--ok-fill);
   color: white;
 }
 .approval-card button.reject {
@@ -318,7 +344,9 @@ main {
   margin-bottom: 18px;
 }
 .search-form input {
-  flex: 1;
+  flex: 1 1 12rem;
+  min-width: 0;
+  max-width: 100%;
   font: inherit;
   padding: 8px 12px;
   border-radius: 8px;
@@ -337,13 +365,22 @@ main {
 }
 .search-form select,
 .moment-link select,
-.project-create input {
+.project-create input,
+.export-form select,
+.auth-form select,
+.auth-form input,
+.auth-form textarea {
   font: inherit;
   padding: 8px 10px;
   border-radius: 8px;
   border: 1px solid #8884;
   background: transparent;
   color: inherit;
+  max-width: 100%;
+  min-width: 0;
+}
+.search-form select {
+  flex: 1 1 10rem;
 }
 .project-create {
   display: flex;
@@ -357,6 +394,8 @@ main {
   flex-direction: column;
   gap: 4px;
   font-size: 13px;
+  min-width: 0;
+  max-width: 100%;
 }
 .project-create .checkbox-label {
   flex-direction: row;
@@ -440,10 +479,10 @@ h3 { margin: 26px 0 10px; }
   cursor: pointer;
 }
 .detail-json {
-  max-width: 320px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  flex: 1 1 12rem;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 /* --- M5 auth ------------------------------------------------------------- */
@@ -484,10 +523,15 @@ h3 { margin: 26px 0 10px; }
 }
 .session-chip {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
   align-items: center;
   margin-left: auto;
   font-size: 13px;
+  min-width: 0;
+}
+.session-chip .muted {
+  overflow-wrap: anywhere;
 }
 .session-chip button {
   font: inherit;
@@ -508,12 +552,15 @@ h3 { margin: 26px 0 10px; }
   border-collapse: collapse;
   font-size: 13px;
   margin: 10px 0;
+  width: 100%;
+  max-width: 100%;
 }
 .sessions-table th,
 .sessions-table td {
   text-align: left;
   padding: 6px 12px;
   border-bottom: 1px solid #8883;
+  overflow-wrap: anywhere;
 }
 .sessions-table button {
   font: inherit;
@@ -559,7 +606,8 @@ h3 { margin: 26px 0 10px; }
 }
 .media-consent legend {
   font-size: 0.85rem;
-  color: #666;
+  color: inherit;
+  opacity: 0.8;
   padding: 0 0.3rem;
 }
 .media-consent-item {
@@ -575,26 +623,26 @@ h3 { margin: 26px 0 10px; }
 }
 
 /* ============================================================
-   Responsive: hasta aquí el archivo no tenía NINGUNA @media, así que en
-   pantalla estrecha pasaban dos cosas medidas en la auditoría H-014:
-
-   V25 — la fila de tarea colapsaba a un carácter por línea.
-     `.task-row` es un flex y sus tres `.task-meta` van con
-     `white-space: nowrap`, así que no se encogen. El único que puede
-     encogerse es `.task-title`, que además tiene `overflow-wrap: anywhere`:
-     absorbe todo el déficit de ancho y acaba con una letra por renglón.
-
-   V24 — la cabecera forzaba el ancho del documento.
-     `.site-header` es un flex de una sola fila con marca, siete enlaces y el
-     bloque de usuario; sin `wrap` el documento se estiraba a 651 px sobre un
-     viewport de 390 px.
-
-   El arreglo no toca el marcado: solo da a la fila la posibilidad de envolver
-   y devuelve el ancho completo al título.
+   Responsive. El primer arreglo (H-014 / #19) cubría solo ≤720 px:
+   V25 — `.task-row` con `.task-meta { white-space: nowrap }` dejaba el
+   título a un carácter por línea; V24 — la cabecera sin wrap estiraba
+   el documento. Eso volvía a pasar en tablet y en la columna de 760 px
+   del escritorio (la descripción nowrap de un proyecto, el detalle
+   recortado de auditoría). Las filas y la cabecera envuelven ahora en
+   cualquier ancho; aquí quedan el ensanche de escritorio, la cabecera
+   de tablet y los ajustes de miniatura en móvil.
    ============================================================ */
-@media (max-width: 720px) {
+/* En pantalla ancha la columna de 760 px deja la búsqueda en tres filas y
+   sobra margen. 1040 px sigue siendo una medida de lectura y cabe el
+   formulario de filtros en una sola línea. */
+@media (min-width: 1100px) {
+  main {
+    max-width: 1040px;
+  }
+}
+
+@media (max-width: 960px) {
   .site-header {
-    flex-wrap: wrap;
     padding: 12px 16px;
   }
   /* Los enlaces envuelven en varias líneas en vez de estirar el documento.
@@ -602,9 +650,18 @@ h3 { margin: 26px 0 10px; }
      necesitaría foco por teclado para no fallar WCAG (sería el equivalente
      local del hallazgo V26). */
   .site-nav {
-    flex-wrap: wrap;
     width: 100%;
     row-gap: 0;
+  }
+  .session-chip {
+    margin-left: 0;
+    width: 100%;
+  }
+}
+
+@media (max-width: 720px) {
+  .site-header {
+    padding: 12px 16px;
   }
   main {
     padding: 16px 14px;
@@ -649,7 +706,6 @@ h3 { margin: 26px 0 10px; }
 
   /* El título recupera la línea completa y el resto se coloca debajo. */
   .task-row {
-    flex-wrap: wrap;
     align-items: center;
     gap: 8px 10px;
   }
@@ -657,21 +713,13 @@ h3 { margin: 26px 0 10px; }
     order: -1;
     flex: 1 1 100%;
   }
-  /* Las metadatos pueden partirse: son la razón de que la fila no encogiera. */
-  .task-meta {
-    white-space: normal;
-  }
 
   /* La tabla de sesiones tampoco encogía: sus celdas llevan 12px de relleno a
      cada lado y el contenido no partía, así que /settings seguía estirando el
      documento (491 sobre 390). */
-  .sessions-table {
-    width: 100%;
-  }
   .sessions-table th,
   .sessions-table td {
     padding: 6px 4px;
-    overflow-wrap: anywhere;
   }
 }
 
