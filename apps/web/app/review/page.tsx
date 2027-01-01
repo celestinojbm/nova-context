@@ -66,7 +66,7 @@ function MomentRow({
             <input type="hidden" name="id" value={m.id} />
             <label>
               Project
-              <select name="project_id" defaultValue="">
+              <select name="project_id" defaultValue="" aria-label="Project">
                 <option value="" disabled>
                   — choose —
                 </option>

@@ -308,7 +308,7 @@ export default async function SettingsPage({
             </p>
             {destinations?.ok ? (
               <form action={setNotionDestination} className="export-form">
-                <select name="destination" defaultValue={JSON.stringify(destinations.data.default ?? "") === '""' ? "" : JSON.stringify(destinations.data.default)}>
+                <select name="destination" defaultValue={JSON.stringify(destinations.data.default ?? "") === '""' ? "" : JSON.stringify(destinations.data.default)} aria-label="Default Notion destination">
                   <option value="">Most recently edited shared page (default)</option>
                   {destinations.data.items.map((d) => (
                     <option key={d.id} value={JSON.stringify(d)}>
@@ -604,7 +604,7 @@ export default async function SettingsPage({
       <form action={submitFeedback} className="auth-form">
         <label>
           Category
-          <select name="category" defaultValue="bug">
+          <select name="category" defaultValue="bug" aria-label="Feedback category">
             <option value="bug">Bug</option>
             <option value="privacy">Privacy concern</option>
             <option value="capture_failure">Capture failed</option>

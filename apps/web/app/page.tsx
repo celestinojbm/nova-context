@@ -309,7 +309,7 @@ export default async function TimelinePage({
                     <input type="hidden" name="id" value={m.id} />
                     <label>
                       Project
-                      <select name="project_id" defaultValue={m.project_id ?? ""}>
+                      <select name="project_id" defaultValue={m.project_id ?? ""} aria-label="Project">
                         <option value="">— none —</option>
                         {projects.map((p) => (
                           <option key={p.id} value={p.id}>

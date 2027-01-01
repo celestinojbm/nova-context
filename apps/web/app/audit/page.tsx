@@ -38,7 +38,7 @@ export default async function AuditPage({
         never the captured content itself.
       </p>
       <form className="search-form" action="/audit" method="get">
-        <select name="type" defaultValue={type ?? ""}>
+        <select name="type" defaultValue={type ?? ""} aria-label="Event type">
           <option value="">All events</option>
           {types.map((t) => (
             <option key={t} value={t}>
